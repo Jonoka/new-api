@@ -47,3 +47,4 @@
 - [Wallet cache consistency](../workflows/2026-09/06_wallet_cache_consistency.md)
 - [Midjourney reservation ownership](../workflows/2026-09/06_midjourney_reservation.md)
 - [Production billing hotfix and A-D integration](../workflows/2026-09/26_production_billing_ad_integration.md)
+- [Go 与 Brotli 安全更新](../workflows/2026-12/25_go_brotli.md)

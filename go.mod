@@ -1,12 +1,12 @@
 module github.com/QuantumNous/new-api
 
-// +heroku goVersion go1.18
-go 1.25.1
+// +heroku goVersion go1.26.12
+go 1.26.12
 
 require (
 	github.com/Calcium-Ion/go-epay v0.0.4
 	github.com/abema/go-mp4 v1.4.1
-	github.com/andybalholm/brotli v1.1.1
+	github.com/andybalholm/brotli v1.3.0
 	github.com/anknown/ahocorasick v0.0.0-20190904063843-d75dbd5169c0
 	github.com/aws/aws-sdk-go-v2 v1.41.5
 	github.com/aws/aws-sdk-go-v2/credentials v1.19.10

@@ -26,7 +26,7 @@ RUN echo "CANVAS_LAUNCHER_CACHE_KEY=${CANVAS_LAUNCHER_CACHE_KEY}" && \
     grep -R -q "canvas.jo2api.com" dist && \
     ! grep -R -q "canvas.maolaoapi.com" dist
 
-FROM golang:1.26.1-alpine@sha256:2389ebfa5b7f43eeafbd6be0c3700cc46690ef842ad962f6c5bd6be49ed82039 AS builder2
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder2
 ENV GO111MODULE=on CGO_ENABLED=0
 
 ARG TARGETOS

@@ -13,6 +13,25 @@ trap cleanup EXIT
 docker pull "$candidate_image"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$candidate_image")" = linux/amd64
 test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$candidate_image")" = "$EXPECTED_REVISION"
+
+# Inspect the shipped binary even when the builder used cached layers.
+docker create --name newapi-batch-a-smoke "$candidate_image" >/dev/null
+docker cp newapi-batch-a-smoke:/new-api "$RUNNER_TEMP/new-api"
+cleanup
+go version -m "$RUNNER_TEMP/new-api" > "$RUNNER_TEMP/new-api.modules"
+binary_go="$(awk 'NR == 1 {print $2}' "$RUNNER_TEMP/new-api.modules")"
+binary_brotli="$(awk '$1 == "dep" && $2 == "github.com/andybalholm/brotli" {print $3}' "$RUNNER_TEMP/new-api.modules")"
+{
+  echo "### Candidate binary (linux/amd64)"
+  echo "- $candidate_image"
+  echo "- Revision $EXPECTED_REVISION"
+  echo "- $binary_go"
+  echo "- github.com/andybalholm/brotli $binary_brotli"
+} | tee -a "$GITHUB_STEP_SUMMARY"
+test "$binary_go" = "$(go env GOVERSION)"
+test -n "$binary_brotli"
+test "$binary_brotli" = "$(awk '$1 == "github.com/andybalholm/brotli" {print $2}' go.mod)"
+
 docker exec "$TEST_POSTGRES_CONTAINER" createdb -U postgres newapi_candidate_smoke
 
 query() {

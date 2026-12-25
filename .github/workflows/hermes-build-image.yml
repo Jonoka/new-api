@@ -77,6 +77,15 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Verify Go toolchain and modules
+        run: |
+          go version
+          test "$(go env GOVERSION)" = "go$(awk '$1 == "go" {print $2}' go.mod)"
+          go mod download
+          go mod verify
+          go list -mod=readonly -m github.com/andybalholm/brotli
+          git diff --exit-code -- go.mod go.sum
+
       - name: Check changed Go formatting
         id: go_format
         continue-on-error: true
@@ -96,6 +105,9 @@ jobs:
           name: go-format-correction
           path: ${{ runner.temp }}/go-format.patch
           if-no-files-found: ignore
+
+      - name: Check Brotli request decoding
+        run: go test ./middleware -run '^TestDecompressBrotliRequest$' -count=1 -v
 
       - name: Check B accounting before frontend builds
         env:
