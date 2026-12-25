@@ -1,0 +1,111 @@
+name: Verify pinned Go and Brotli rollback
+
+on:
+  push:
+    branches: [codex/verify-rollback-go-brotli-20261225]
+    paths: [.github/workflows/verify-rollback-go-brotli-20261225.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CANDIDATE_IMAGE: ghcr.io/jonoka/new-api@sha256:ec16655c54d475ba7207011493940f7627be22296b916a4cdf29f672d0239330
+      EXPECTED_REVISION: a6a2553df39859496f476fdffa0196f6efb31154
+      PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:2201be4d8e32254d00a2fafdd6cf374000678aa52c03e92c855cb21da409d88a
+      PRODUCTION_REVISION: d490ee8a393756f3fc4af068e7412fc6abce8195
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a6a2553df39859496f476fdffa0196f6efb31154
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify both immutable linux/amd64 images
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          verify_image() {
+            docker pull --platform linux/amd64 "$1"
+            docker image inspect -f '{{json .RepoDigests}}' "$1" | jq -e --arg ref "$1" 'index($ref) != null'
+            test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$1")" = linux/amd64
+            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$1")" = "$2"
+            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$1")" = https://github.com/Jonoka/new-api
+            echo "$1 $2" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          verify_image "$PRODUCTION_IMAGE" "$PRODUCTION_REVISION"
+          verify_image "$CANDIDATE_IMAGE" "$EXPECTED_REVISION"
+          echo "TEST_POSTGRES_CONTAINER=${{ job.services.postgres.id }}" >> "$GITHUB_ENV"
+          echo "TEST_REDIS_CONTAINER=${{ job.services.redis.id }}" >> "$GITHUB_ENV"
+          echo "PREVIOUS_IMAGE=$PRODUCTION_IMAGE" >> "$GITHUB_ENV"
+          echo "PREVIOUS_REVISION=$PRODUCTION_REVISION" >> "$GITHUB_ENV"
+
+      - name: Start the old image and verify two candidate starts on its schema
+        run: |
+          # d490 already owns all five ledger tables. Check the column catalog
+          # against the old schema as well as between the two candidate starts.
+          sed -e '/information_schema.tables/s/ = 0$/ = 5/' \
+              -e '/^for start in 1 2/i old_catalog="$(catalog_digest)"' \
+              -e '/^  current_catalog=/a\  test "$current_catalog" = "$old_catalog"' \
+              scripts/ci/batch-a-smoke.sh > "$RUNNER_TEMP/startup.sh"
+          bash "$RUNNER_TEMP/startup.sh"
+
+      - name: Recover interrupted accounting and verify drained balances on the old image
+        env:
+          NEW_API_TEST_COMPATIBILITY_DSN: postgres://postgres:postgres@localhost:5432/newapi_candidate_smoke?sslmode=disable
+        run: |
+          go test ./model -run '^TestTaskAccountingCompatibilitySeed$' -count=1 -v | tee "$RUNNER_TEMP/tasks.log"
+          grep -q '^--- PASS: TestTaskAccountingCompatibilitySeed ' "$RUNNER_TEMP/tasks.log"
+          bash scripts/ci/batch-b-smoke.sh
+
+      - name: Verify mock Alpha charge and release across rollback
+        env:
+          NEW_API_TEST_COMPATIBILITY_DSN: postgres://postgres:postgres@localhost:5432/newapi_candidate_smoke?sslmode=disable
+        run: |
+          go test ./model -run '^TestAlphaSearchCompatibilitySeed$' -count=1 -v | tee "$RUNNER_TEMP/alpha.log"
+          grep -q '^--- PASS: TestAlphaSearchCompatibilitySeed ' "$RUNNER_TEMP/alpha.log"
+          bash scripts/ci/batch-c-smoke.sh
+
+      - name: Seed synthetic wallet concurrency fixtures
+        env:
+          NEW_API_TEST_COMPATIBILITY_DSN: postgres://postgres:postgres@localhost:5432/newapi_candidate_smoke?sslmode=disable
+        run: |
+          go test ./model -run '^TestWalletConcurrencyCompatibilitySeed$' -count=1 -v | tee "$RUNNER_TEMP/wallet.log"
+          grep -q '^--- PASS: TestWalletConcurrencyCompatibilitySeed ' "$RUNNER_TEMP/wallet.log"
+
+      - name: Drain two candidate processes and compare the old image against the final ledger
+        run: |
+          # Only the production target is needed. Recheck the snapshot after
+          # two one-second batch intervals on either side of the rollback.
+          sed -e 's/^for target in c production; do$/for target in production; do/' \
+              -e '/^snapshot=/a sleep 3\n test "$(financial_snapshot newapi_candidate_smoke)" = "$snapshot"' \
+              -e '/^  start newapi-batch-d-a 38001 .*rollback_image/a\  sleep 3\n  test "$(curl -sS --max-time 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:38001/v1/models)" = 401' \
+              -e 's/drained C\/production/drained production/' \
+              scripts/ci/batch-d-smoke.sh > "$RUNNER_TEMP/rollback.sh"
+          bash "$RUNNER_TEMP/rollback.sh" | tee "$RUNNER_TEMP/rollback.log"
+          grep -E '^Drained production rollback preserved financial snapshot [0-9a-f]{64}\.$' "$RUNNER_TEMP/rollback.log" >> "$GITHUB_STEP_SUMMARY"
