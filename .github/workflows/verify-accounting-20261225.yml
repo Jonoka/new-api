@@ -19,7 +19,7 @@ jobs:
           POSTGRES_DB: newapi_test_ci
         ports: ['127.0.0.1:5432:5432']
         options: >-
-          --health-cmd 'pg_isready -U postgres -d newapi_test_ci'
+          --health-cmd "pg_isready -U postgres -d newapi_test_ci"
           --health-interval 5s --health-timeout 3s --health-retries 12
       mysql:
         image: mysql:8.0
@@ -28,13 +28,13 @@ jobs:
           MYSQL_DATABASE: newapi_test_ci
         ports: ['127.0.0.1:3306:3306']
         options: >-
-          --health-cmd 'mysqladmin ping -h 127.0.0.1'
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
           --health-interval 5s --health-timeout 3s --health-retries 18
       redis:
         image: redis:7-alpine
         ports: ['127.0.0.1:6379:6379']
         options: >-
-          --health-cmd 'redis-cli ping'
+          --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +56,7 @@ jobs:
             -run '^Test(FinalGroup|RelayFinalGroup|ModelPriceHelperTieredRetry|ReconcileGroupReservation|BillingSession|TaskAccounting|TaskSubmission|AsyncTask|TaskBilling|BalanceCacheRepair|Wallet|.*Midjourney|AlphaSearch|.*CanvasImageTask|RelayImageTaskSubmit|UserCacheGeneration)' \
             -skip 'Compatibility(Seed|Drain|StaleCache|CacheOutage)$' > "$RUNNER_TEMP/results.jsonl"
       - name: Report test names and require critical coverage
-        if: always()
+        if: always() && !cancelled()
         run: |
           python3 - <<'PY'
           import json
@@ -65,7 +65,10 @@ jobs:
 
           passed = set()
           failures = []
-          for line in (Path(os.environ['RUNNER_TEMP']) / 'results.jsonl').open():
+          results = Path(os.environ['RUNNER_TEMP']) / 'results.jsonl'
+          if not results.exists():
+              raise SystemExit('Test runner did not start')
+          for line in results.open():
               event = json.loads(line)
               test = event.get('Test')
               action = event['Action']
