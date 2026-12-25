@@ -1,0 +1,98 @@
+name: Isolated accounting verification 20261225
+
+on:
+  push:
+    branches: [codex/verify-new-api-accounting-20261225]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: newapi_test_ci
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd 'pg_isready -U postgres -d newapi_test_ci'
+          --health-interval 5s --health-timeout 3s --health-retries 12
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: newapi_test_ci
+        ports: ['127.0.0.1:3306:3306']
+        options: >-
+          --health-cmd 'mysqladmin ping -h 127.0.0.1'
+          --health-interval 5s --health-timeout 3s --health-retries 18
+      redis:
+        image: redis:7-alpine
+        ports: ['127.0.0.1:6379:6379']
+        options: >-
+          --health-cmd 'redis-cli ping'
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d490ee8a393756f3fc4af068e7412fc6abce8195
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Exercise synthetic billing and recovery cases
+        env:
+          NEW_API_TEST_REDIS_ADDR: 127.0.0.1:6379
+          NEW_API_TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/newapi_test_ci?sslmode=disable
+          NEW_API_TEST_MYSQL_DSN: root@tcp(127.0.0.1:3306)/newapi_test_ci?charset=utf8mb4&parseTime=True&loc=Local
+        run: |
+          test "$(git rev-parse HEAD)" = 'd490ee8a393756f3fc4af068e7412fc6abce8195'
+          git rev-parse HEAD
+          go test -race -count=1 -json -p 2 ./model ./service ./controller ./relay ./relay/helper \
+            -run '^Test(FinalGroup|RelayFinalGroup|ModelPriceHelperTieredRetry|ReconcileGroupReservation|BillingSession|TaskAccounting|TaskSubmission|AsyncTask|TaskBilling|BalanceCacheRepair|Wallet|.*Midjourney|AlphaSearch|.*CanvasImageTask|RelayImageTaskSubmit|UserCacheGeneration)' \
+            -skip 'Compatibility(Seed|Drain|StaleCache|CacheOutage)$' > "$RUNNER_TEMP/results.jsonl"
+      - name: Report test names and require critical coverage
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          passed = set()
+          failures = []
+          for line in (Path(os.environ['RUNNER_TEMP']) / 'results.jsonl').open():
+              event = json.loads(line)
+              test = event.get('Test')
+              action = event['Action']
+              if test and action in ('pass', 'fail', 'skip'):
+                  print(action, test)
+                  if action == 'pass':
+                      passed.add(test)
+                  else:
+                      failures.append(test)
+          required = {
+              'TestFinalGroupRelayControllerRetryAdmissionAndSettlement',
+              'TestRelayFinalGroupBilling',
+              'TestModelPriceHelperTieredRetryPreservesFrozenFacts',
+              'TestTaskAccountingSubscriptionWithoutToken',
+              'TestAlphaSearchRelayFinalGroupAccounting',
+              'TestMidjourneyHandoffTerminalRefundAndRestartProjection',
+              'TestFinishCanvasImageTaskRefundsImmediateTerminalFailure',
+              'TestBalanceCacheRepairSurvivesRedisOutageAndRecovery',
+              'TestWalletKnownSettlementFailureIsNotRecoveredAsAbandoned',
+          }
+          for db in ('sqlite', 'postgres', 'mysql'):
+              required.add(f'TestReconcileGroupReservationSubscriptionCrossDatabase/{db}')
+              required.add(f'TestTaskAccountingConcurrentTerminalDecisions/{db}')
+              required.add(f'TestTaskAccountingRollbackAndLogRedelivery/{db}')
+              for target in (0, 100, 300, 500):
+                  required.add(f'TestTaskAccountingFinalQuotaCrossDatabase/{db}/{target}')
+          print('Passed including subtests:', len(passed))
+          if failures or required - passed:
+              raise SystemExit(f'Failed/skipped: {failures}, missing: {sorted(required - passed)}')
+          PY
