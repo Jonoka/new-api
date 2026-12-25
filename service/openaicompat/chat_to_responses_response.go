@@ -338,6 +338,11 @@ func (s *ChatToResponsesStreamState) appendReasoningDelta(delta string) []ChatTo
 }
 
 func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallResponse) ([]ChatToResponsesStreamEvent, error) {
+	name, arguments := toolCall.Function.Name, toolCall.Function.Arguments
+	if toolCall.Custom != nil {
+		name, arguments = toolCall.Custom.Name, toolCall.Custom.Input
+		toolCall.Type = dto.CustomType
+	}
 	chatIndex := 0
 	if toolCall.Index != nil {
 		chatIndex = *toolCall.Index
@@ -357,7 +362,7 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 			OutputIndex: s.nextIndex("tool", chatIndex),
 			ID:          strings.TrimSpace(toolCall.ID),
 			Type:        toolType,
-			Name:        strings.TrimSpace(toolCall.Function.Name),
+			Name:        strings.TrimSpace(name),
 		}
 		if tool.ID == "" {
 			tool.ID = fmt.Sprintf("%s_call_%d", s.ID, chatIndex)
@@ -372,10 +377,10 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 	if id := strings.TrimSpace(toolCall.ID); id != "" {
 		tool.ID = id
 	}
-	if name := strings.TrimSpace(toolCall.Function.Name); name != "" {
+	if name := strings.TrimSpace(name); name != "" {
 		tool.Name = name
 	}
-	if arguments := toolCall.Function.Arguments; arguments != "" {
+	if arguments != "" {
 		tool.Arguments.WriteString(arguments)
 		eventType := responsesEventFunctionArgsDelta
 		if tool.Type == dto.CustomType {
@@ -422,15 +427,17 @@ func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEv
 		}
 		tool.Done = true
 		eventType := responsesEventFunctionArgsDone
+		item := s.toolOutput(tool, status)
 		if tool.Type == dto.CustomType {
 			eventType = responsesEventCustomToolInputDone
 		}
 		events = append(events,
 			responsesStreamEvent(eventType, dto.ResponsesStreamResponse{
 				OutputIndex: intPointer(tool.OutputIndex), ItemID: tool.ID,
+				Input: item.Input, Arguments: item.Arguments,
 			}),
 			responsesStreamEvent(responsesEventOutputItemDone, dto.ResponsesStreamResponse{
-				OutputIndex: intPointer(tool.OutputIndex), Item: s.toolOutput(tool, status),
+				OutputIndex: intPointer(tool.OutputIndex), Item: item,
 			}),
 		)
 	}
@@ -525,14 +532,15 @@ func (s *ChatToResponsesStreamState) reasoningOutput(status string) *dto.Respons
 }
 
 func (s *ChatToResponsesStreamState) toolOutput(tool *chatToResponsesStreamTool, status string) *dto.ResponsesOutput {
-	outputType := responsesOutputTypeFunctionCall
+	item := &dto.ResponsesOutput{ID: tool.ID, Status: status, CallId: tool.ID, Name: tool.Name}
 	if tool.Type == dto.CustomType {
-		outputType = responsesOutputTypeCustomToolCall
+		item.Type = responsesOutputTypeCustomToolCall
+		item.Input = chatArgumentsRawMessage(tool.Arguments.String())
+	} else {
+		item.Type = responsesOutputTypeFunctionCall
+		item.Arguments = chatArgumentsRawMessage(tool.Arguments.String())
 	}
-	return &dto.ResponsesOutput{
-		Type: outputType, ID: tool.ID, Status: status, CallId: tool.ID, Name: tool.Name,
-		Arguments: chatArgumentsRawMessage(tool.Arguments.String()),
-	}
+	return item
 }
 
 func responseOutputStatus(resp *dto.OpenAIResponsesResponse) string {
@@ -557,20 +565,25 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 	if toolType == dto.CustomType {
 		name := strings.TrimSpace(toolCall.Function.Name)
 		input := toolCall.Function.Arguments
-		if len(toolCall.Custom) > 0 {
-			var custom map[string]any
-			if err := common.Unmarshal(toolCall.Custom, &custom); err == nil {
-				if name == "" {
-					name = strings.TrimSpace(common.Interface2String(custom["name"]))
-				}
-				if input == "" {
-					input = responsesArgumentsString(custom["input"])
-				}
+		payload := toolCall.Custom
+		if len(payload) == 0 && name == "" {
+			raw, err := common.Marshal(toolCall)
+			if err != nil {
+				return dto.ResponsesOutput{}, err
 			}
+			payload = raw
+		}
+		if len(payload) > 0 {
+			var custom dto.CustomToolCallResponse
+			if err := common.Unmarshal(payload, &custom); err != nil {
+				return dto.ResponsesOutput{}, err
+			}
+			name = strings.TrimSpace(custom.Name)
+			input = custom.Input
 		}
 		return dto.ResponsesOutput{
 			Type: responsesOutputTypeCustomToolCall, ID: callID, Status: status, CallId: callID,
-			Name: name, Arguments: chatArgumentsRawMessage(input),
+			Name: name, Input: chatArgumentsRawMessage(input),
 		}, nil
 	}
 	return dto.ResponsesOutput{}, fmt.Errorf("chat tool type %q cannot be represented by Responses", toolType)

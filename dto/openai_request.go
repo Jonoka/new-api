@@ -144,6 +144,11 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	for _, message := range r.Messages {
 		tokenCountMeta.MessagesCount++
 		texts = append(texts, message.Role)
+		for _, call := range message.ParseToolCalls() {
+			if len(call.Custom) > 0 {
+				texts = append(texts, string(call.Custom))
+			}
+		}
 		if message.Content != nil {
 			if message.Name != nil {
 				tokenCountMeta.NameCount++
@@ -179,6 +184,14 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		openaiTools := r.Tools
 		for _, tool := range openaiTools {
 			tokenCountMeta.ToolsCount++
+			if len(tool.Custom) > 0 {
+				texts = append(texts, string(tool.Custom))
+				continue
+			}
+			if len(tool.raw) > 0 {
+				texts = append(texts, string(tool.raw))
+				continue
+			}
 			texts = append(texts, tool.Function.Name)
 			if tool.Function.Description != "" {
 				texts = append(texts, tool.Function.Description)
@@ -214,11 +227,7 @@ func (r *GeneralOpenAIRequest) ToMap() map[string]any {
 }
 
 func (r *GeneralOpenAIRequest) GetSystemRoleName() string {
-	if strings.HasPrefix(r.Model, "o") {
-		if !strings.HasPrefix(r.Model, "o1-mini") && !strings.HasPrefix(r.Model, "o1-preview") {
-			return "developer"
-		}
-	} else if strings.HasPrefix(r.Model, "gpt-5") {
+	if GetOpenAIChatCapabilities(r.Model, r.ReasoningEffort).UseDeveloperRole {
 		return "developer"
 	}
 	return "system"
@@ -231,6 +240,51 @@ type ToolCallRequest struct {
 	Type     string          `json:"type"`
 	Function FunctionRequest `json:"function,omitempty"`
 	Custom   json.RawMessage `json:"custom,omitempty"`
+	raw      json.RawMessage
+}
+
+func (t *ToolCallRequest) UnmarshalJSON(data []byte) error {
+	type alias ToolCallRequest
+	var decoded alias
+	if err := common.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Type != "" && decoded.Type != "function" {
+		var keys map[string]json.RawMessage
+		if err := common.Unmarshal(data, &keys); err == nil {
+			for k := range keys {
+				if k != "id" && k != "type" && k != "function" && k != "custom" {
+					decoded.raw = append(json.RawMessage(nil), data...)
+					break
+				}
+			}
+		}
+	}
+	*t = ToolCallRequest(decoded)
+	return nil
+}
+
+func (t ToolCallRequest) MarshalJSON() ([]byte, error) {
+	if len(t.raw) > 0 {
+		return t.raw, nil
+	}
+	if t.Type != "" && t.Type != "function" &&
+		t.Function.Name == "" &&
+		t.Function.Description == "" &&
+		t.Function.Parameters == nil &&
+		t.Function.Arguments == "" {
+		return common.Marshal(struct {
+			ID     string          `json:"id,omitempty"`
+			Type   string          `json:"type"`
+			Custom json.RawMessage `json:"custom,omitempty"`
+		}{
+			ID:     t.ID,
+			Type:   t.Type,
+			Custom: t.Custom,
+		})
+	}
+	type alias ToolCallRequest
+	return common.Marshal(alias(t))
 }
 
 type FunctionRequest struct {

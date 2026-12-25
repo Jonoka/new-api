@@ -179,7 +179,7 @@ func TestResponsesStreamStateSupportsCustomToolAndIncompleteStatus(t *testing.T)
 
 	require.Len(t, chunks, 5)
 	require.Equal(t, "thinking", chunks[1].Choices[0].Delta.GetReasoningContent())
-	require.Equal(t, "apply_patch", chunks[2].Choices[0].Delta.ToolCalls[0].Function.Name)
-	require.Equal(t, "patch body", chunks[3].Choices[0].Delta.ToolCalls[0].Function.Arguments)
+	require.Equal(t, "apply_patch", chunks[2].Choices[0].Delta.ToolCalls[0].Custom.Name)
+	require.Equal(t, "patch body", chunks[3].Choices[0].Delta.ToolCalls[0].Custom.Input)
 	require.Equal(t, "content_filter", *chunks[4].Choices[0].FinishReason)
 }

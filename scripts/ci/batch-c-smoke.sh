@@ -52,6 +52,19 @@ check_image "${PREVIOUS_IMAGE,,}" "$PREVIOUS_REVISION"
 start_image "${CANDIDATE_IMAGE,,}"
 node -e 'const fs=require("node:fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(s.success!==true)process.exit(1)' "$RUNNER_TEMP/batch-c-status.json"
 timeout 90s node scripts/ci/batch-c-gateway.mjs
+relay_snapshot() {
+  query "SELECT quota,used_quota,request_count FROM users WHERE username='relay-fixture';
+    SELECT remain_quota,used_quota FROM tokens WHERE name='relay-fixture';
+    SELECT name,used_quota FROM channels WHERE name IN ('gemini-fixture','chat-fixture') ORDER BY name;
+    SELECT count(*) FROM logs WHERE username='relay-fixture';
+    SELECT count(*) FROM task_submissions WHERE model_name IN ('gemini-fixture','chat-fixture');"
+}
+before_count="$(relay_snapshot)"
+timeout 60s node scripts/ci/relay-gateway.mjs count
+test "$(relay_snapshot)" = "$before_count"
+timeout 90s node scripts/ci/relay-gateway.mjs generate
+test "$(query "SELECT count(*) FROM logs WHERE username='relay-fixture' AND type=2 AND quota>0")" = 3
+echo 'Gemini countTokens preserved wallet, token, channel, logs and reservations. Three successful relay charges.'
 assert_accounting() {
 test "$(query "SELECT quota||':'||used_quota||':'||request_count FROM users WHERE username='c-alpha-user'")" = 95000:5000:1
 test "$(query "SELECT remain_quota||':'||used_quota FROM tokens WHERE name='c-alpha-token'")" = 95000:5000

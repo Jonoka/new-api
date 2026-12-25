@@ -45,6 +45,11 @@ history_snapshot() {
 
 # Bootstrap the schema with the actual production image, not candidate AutoMigrate.
 docker pull "${PRODUCTION_IMAGE,,}"
+for image in "$candidate_image" "${PRODUCTION_IMAGE,,}"; do
+  docker image inspect -f '{{json .RepoDigests}}' "$image" | jq -e --arg ref "$image" 'index($ref) != null'
+  test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" = https://github.com/Jonoka/new-api
+done
+echo "Rollback ${PRODUCTION_IMAGE,,} $PRODUCTION_REVISION" | tee -a "$GITHUB_STEP_SUMMARY"
 test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${PRODUCTION_IMAGE,,}")" = "$PRODUCTION_REVISION"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${PRODUCTION_IMAGE,,}")" = linux/amd64
 docker run -d --name newapi-batch-a-smoke --network host \
@@ -65,7 +70,7 @@ done
 test "$production_ready" = true
 test "$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}/{{.RestartCount}}' newapi-batch-a-smoke)" = running/healthy/0
 node -e 'const fs=require("node:fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(s.success!==true)process.exit(1)' "$RUNNER_TEMP/batch-a-production-status.json"
-test "$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('task_submissions','task_accountings','task_accounting_events','task_accounting_log_receipts','balance_cache_repairs')")" = 0
+test "$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('task_submissions','task_accountings','task_accounting_events','task_accounting_log_receipts','balance_cache_repairs')")" = 5
 query "INSERT INTO users(username,password,status,quota,used_quota,request_count,aff_code) VALUES('upgrade-history','not-a-login-hash',2,125000,75000,3,'upgrade-history');
   INSERT INTO tokens(user_id,key,status,name,remain_quota,used_quota) SELECT id,'upgrade-disabled-synthetic-token',2,'upgrade-history',90000,75000 FROM users WHERE username='upgrade-history';
   INSERT INTO tasks(user_id,task_id,platform,status,quota) SELECT id,'upgrade-legacy-terminal','ci-legacy','FAILURE',50 FROM users WHERE username='upgrade-history';" >/dev/null
@@ -77,6 +82,7 @@ catalog_digest() {
     "SELECT table_name,column_name,data_type,is_nullable,coalesce(column_default,'') FROM information_schema.columns WHERE table_schema='public' ORDER BY table_name,ordinal_position" | sha256sum | cut -d ' ' -f 1
 }
 
+old_catalog="$(catalog_digest)"
 for start in 1 2; do
   docker run -d --name newapi-batch-a-smoke --network host \
     --health-cmd "wget -q -O - http://127.0.0.1:3000/api/status | grep -Eq '\"success\"[[:space:]]*:[[:space:]]*true'" \
@@ -105,6 +111,7 @@ for start in 1 2; do
   test "$(query "SELECT count(*) FROM task_accountings a JOIN tasks t ON a.task_row_id=t.id WHERE t.task_id='upgrade-legacy-terminal'")" = 0
   test "$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('task_submissions','task_accountings','task_accounting_events','task_accounting_log_receipts','balance_cache_repairs')")" = 5
   current_catalog="$(catalog_digest)"
+  test "$current_catalog" = "$old_catalog"
   if [ "$start" = 1 ]; then
     first_catalog="$current_catalog"
   else

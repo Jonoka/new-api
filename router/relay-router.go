@@ -1,6 +1,8 @@
 package router
 
 import (
+	"strings"
+
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
@@ -9,6 +11,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// Reject the unsupported native action before auth, distribution and billing.
+func rejectGeminiCountTokens(c *gin.Context) {
+	if c.Request.Method == "POST" && strings.HasSuffix(c.Request.URL.Path, ":countTokens") &&
+		(strings.HasPrefix(c.Request.URL.Path, "/v1beta/models/") || strings.HasPrefix(c.Request.URL.Path, "/v1/models/")) {
+		controller.RelayNotFound(c)
+		c.Abort()
+	}
+}
 
 func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.CORS())
@@ -101,6 +112,7 @@ func SetRelayRouter(router *gin.Engine) {
 		canvasRelayRouter.GET("/videos/:task_id/content", controller.VideoProxy)
 	}
 	relayV1Router := router.Group("/v1")
+	relayV1Router.Use(rejectGeminiCountTokens)
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
@@ -230,6 +242,7 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 
 	relayGeminiRouter := router.Group("/v1beta")
+	relayGeminiRouter.Use(rejectGeminiCountTokens)
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())

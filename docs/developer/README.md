@@ -1,5 +1,7 @@
 # 开发文档
 
+- [GPT-6, Codex custom tools and Gemini routing](../workflows/2026-12/25_relay_compatibility.md)
+
 - [扩展模块开发](extensions.md)：可信的一方页面默认使用 `native v1` 宿主原生 UI。
 - [通知中心与模块事件](notifications.md)
 - [本项目二次开发能力](custom-development.md)

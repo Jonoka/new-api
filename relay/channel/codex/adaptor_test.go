@@ -133,3 +133,19 @@ func TestCodexConvertOpenAIResponsesRequestPreservesCodexClientFields(t *testing
 	require.JSONEq(t, `""`, string(out.Instructions))
 	require.JSONEq(t, `false`, string(out.Store))
 }
+
+func TestCodexNativeCustomToolPassthrough(t *testing.T) {
+	req := dto.OpenAIResponsesRequest{
+		Model:      "gpt-6.3-astra",
+		Tools:      json.RawMessage(`[{"type":"custom","name":"patch","format":{"type":"grammar","definition":"start: WORD","syntax":"lark"}}]`),
+		ToolChoice: json.RawMessage(`{"type":"custom","name":"patch"}`),
+		Input:      json.RawMessage(`[{"type":"custom_tool_call","name":"patch","call_id":"id","input":" a\nb "},{"type":"custom_tool_call_output","call_id":"id","output":"ok"}]`),
+	}
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeResponses, ChannelMeta: &relaycommon.ChannelMeta{}}
+	converted, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(nil, info, req)
+	require.NoError(t, err)
+	got := converted.(dto.OpenAIResponsesRequest)
+	require.Equal(t, req.Tools, got.Tools)
+	require.Equal(t, req.ToolChoice, got.ToolChoice)
+	require.Equal(t, req.Input, got.Input)
+}

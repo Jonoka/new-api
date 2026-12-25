@@ -72,6 +72,8 @@ financial_snapshot() {
     SELECT row_to_json(r) FROM balance_cache_repairs r ORDER BY id;" "$1" | sha256sum | cut -d ' ' -f 1
 }
 snapshot="$(financial_snapshot newapi_candidate_smoke)"
+sleep 3
+test "$(financial_snapshot newapi_candidate_smoke)" = "$snapshot"
 docker logs newapi-batch-d-a > "$RUNNER_TEMP/batch-d-recovery.log" 2>&1
 docker logs newapi-batch-d-b > "$RUNNER_TEMP/batch-d-second-process.log" 2>&1
 cleanup
@@ -88,6 +90,8 @@ for target in c production; do
   if [ "$target" = production ]; then expected_revision="$PRODUCTION_REVISION"; fi
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$rollback_image")" = "$expected_revision"
   start newapi-batch-d-a 38001 "$rollback_image" "$rollback_database"
+  sleep 3
+  test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:38001/v1/models)" = 401
   test "$(financial_snapshot "$rollback_database")" = "$snapshot"
   test "$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}/{{.RestartCount}}' newapi-batch-d-a)" = running/healthy/0
   docker logs newapi-batch-d-a > "$RUNNER_TEMP/batch-d-rollback-${target}.log" 2>&1

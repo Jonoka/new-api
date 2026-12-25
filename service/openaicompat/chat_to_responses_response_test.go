@@ -64,7 +64,7 @@ func TestChatResponseToResponsesPreservesTextReasoningToolsAndUsage(t *testing.T
 	assert.Equal(t, `"{\"q\":\"x\"}"`, string(resp.Output[2].Arguments))
 	assert.Equal(t, responsesOutputTypeCustomToolCall, resp.Output[3].Type)
 	assert.Equal(t, "apply_patch", resp.Output[3].Name)
-	assert.Equal(t, `"patch"`, string(resp.Output[3].Arguments))
+	assert.Equal(t, `"patch"`, string(resp.Output[3].Input))
 }
 
 func TestChatResponseToResponsesMapsIncompleteFinishReasons(t *testing.T) {

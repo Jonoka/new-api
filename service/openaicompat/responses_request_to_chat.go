@@ -303,7 +303,7 @@ func responsesCustomToolCallItemToChatToolCall(item map[string]any) (dto.ToolCal
 	if callID == "" {
 		return dto.ToolCallRequest{}, errors.New("custom_tool_call item is missing call_id")
 	}
-	raw, err := common.Marshal(item)
+	raw, err := common.Marshal(dto.CustomToolCallResponse{Name: name, Input: responsesArgumentsString(item["input"])})
 	if err != nil {
 		return dto.ToolCallRequest{}, err
 	}
@@ -311,10 +311,6 @@ func responsesCustomToolCallItemToChatToolCall(item map[string]any) (dto.ToolCal
 		ID:     callID,
 		Type:   dto.CustomType,
 		Custom: raw,
-		Function: dto.FunctionRequest{
-			Name:      name,
-			Arguments: responsesArgumentsString(item["input"]),
-		},
 	}, nil
 }
 
@@ -363,6 +359,14 @@ func responsesRequestToolsToChat(raw json.RawMessage) ([]dto.ToolCallRequest, er
 				},
 			})
 		case dto.CustomType:
+			if strings.TrimSpace(common.Interface2String(tool["name"])) == "" {
+				return nil, fmt.Errorf("custom tool %d is missing name", index)
+			}
+			delete(tool, "type")
+			if format, ok := tool["format"].(map[string]any); ok && format["type"] == "grammar" && format["grammar"] == nil {
+				delete(format, "type")
+				tool["format"] = map[string]any{"type": "grammar", "grammar": format}
+			}
 			rawTool, err := common.Marshal(tool)
 			if err != nil {
 				return nil, err
@@ -370,10 +374,6 @@ func responsesRequestToolsToChat(raw json.RawMessage) ([]dto.ToolCallRequest, er
 			out = append(out, dto.ToolCallRequest{
 				Type:   dto.CustomType,
 				Custom: rawTool,
-				Function: dto.FunctionRequest{
-					Name:        strings.TrimSpace(common.Interface2String(tool["name"])),
-					Description: common.Interface2String(tool["description"]),
-				},
 			})
 		default:
 			return nil, fmt.Errorf("responses tool type %q cannot be safely represented by Chat Completions", toolType)
@@ -401,15 +401,12 @@ func responsesRequestToolChoiceToChat(raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("invalid tool_choice: %w", err)
 	}
 	choiceType := strings.TrimSpace(common.Interface2String(choice["type"]))
-	if choiceType == "function" {
+	if choiceType == "function" || choiceType == dto.CustomType {
 		name := strings.TrimSpace(common.Interface2String(choice["name"]))
 		if name == "" {
-			return nil, errors.New("function tool_choice is missing name")
+			return nil, fmt.Errorf("%s tool_choice is missing name", choiceType)
 		}
-		return map[string]any{"type": "function", "function": map[string]any{"name": name}}, nil
-	}
-	if choiceType == dto.CustomType {
-		return choice, nil
+		return map[string]any{"type": choiceType, choiceType: map[string]any{"name": name}}, nil
 	}
 	return nil, fmt.Errorf("responses tool_choice type %q cannot be safely represented by Chat Completions", choiceType)
 }

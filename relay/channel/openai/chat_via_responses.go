@@ -85,7 +85,13 @@ func parseResponsesStreamEventData(data string) (dto.ResponsesStreamResponse, st
 }
 
 func convertResponsesSSEToJSON(sseBody []byte) ([]byte, error) {
+	return convertBufferedResponses(sseBody, false)
+}
+
+func convertBufferedResponses(sseBody []byte, chat bool) ([]byte, error) {
 	lines := bytes.Split(sseBody, []byte("\n"))
+	buffer := openaicompat.NewResponsesBufferedAccumulator()
+	var completed bool
 
 	var (
 		completedResp *dto.OpenAIResponsesResponse
@@ -114,6 +120,9 @@ func convertResponsesSSEToJSON(sseBody []byte) ([]byte, error) {
 			return nil, fmt.Errorf("failed to unmarshal responses SSE event: %w", err)
 		}
 
+		if chat {
+			buffer.ProcessEvent(&streamResp)
+		}
 		if streamResp.Response != nil {
 			if streamResp.Response.ID != "" {
 				responseID = streamResp.Response.ID
@@ -133,10 +142,12 @@ func convertResponsesSSEToJSON(sseBody []byte) ([]byte, error) {
 		case "response.output_text.delta":
 			outputText.WriteString(streamResp.Delta)
 		case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
+			completed = streamResp.Type == "response.completed" || streamResp.Type == "response.done"
 			if streamResp.Response != nil {
 				completedResp = streamResp.Response
 			}
 		case "response.error", "response.failed":
+			completed = false
 			if streamResp.Response != nil {
 				completedResp = streamResp.Response
 			}
@@ -166,6 +177,9 @@ func convertResponsesSSEToJSON(sseBody []byte) ([]byte, error) {
 	}
 	if completedResp.Usage == nil {
 		completedResp.Usage = usage
+	}
+	if chat && completed {
+		buffer.SupplementResponseOutput(completedResp)
 	}
 	if len(completedResp.Output) == 0 && outputText.Len() > 0 {
 		completedResp.Output = []dto.ResponsesOutput{
@@ -199,7 +213,7 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	if isResponsesSSEBody(body) {
-		converted, convErr := convertResponsesSSEToJSON(body)
+		converted, convErr := convertBufferedResponses(body, info.RelayFormat == types.RelayFormatOpenAI)
 		if convErr != nil {
 			return nil, types.NewOpenAIError(convErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
