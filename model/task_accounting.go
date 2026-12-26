@@ -505,8 +505,27 @@ func applyTaskFundingDeltaTx(tx *gorm.DB, accounting *TaskAccounting, delta int)
 			return err
 		}
 		var subscription UserSubscription
-		if err := lockForUpdate(tx).Where("id = ?", accounting.SubscriptionID).First(&subscription).Error; err != nil {
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", accounting.SubscriptionID, accounting.UserID).First(&subscription).Error; err != nil {
 			return err
+		}
+		if delta < 0 {
+			// Transfer freezes the reservation epoch. A reset has already released
+			// that usage, but the token, counters and refund event still settle.
+			var submission TaskSubmission
+			result := tx.Where("task_row_id = ?", accounting.TaskRowID).Limit(1).Find(&submission)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 0 {
+				if submission.State != TaskSubmissionStateTransferred || submission.UserID != accounting.UserID ||
+					submission.SubscriptionID != subscription.Id || submission.FundingSource != accounting.FundingSource {
+					return ErrTaskSubmissionConflict
+				}
+				// Legacy owners without an epoch retain the original delta policy.
+				if epoch := submission.SubscriptionResetTime; epoch != nil && *epoch != subscription.LastResetTime {
+					return nil
+				}
+			}
 		}
 		if _, err := checkedTaskAccountingInt64(subscription.AmountUsed, int64(delta)); err != nil {
 			return err
@@ -559,10 +578,12 @@ func applyTaskTokenDeltaTx(tx *gorm.DB, tokenID, delta int) error {
 	if used < 0 {
 		return errors.New("task accounting would make token used quota negative")
 	}
-	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(map[string]any{
-		"remain_quota": remain,
-		"used_quota":   used,
-	}).Error
+	updates := map[string]any{"remain_quota": remain, "used_quota": used}
+	if delta < 0 && remain > 0 && token.Status == common.TokenStatusExhausted && !token.DeletedAt.Valid &&
+		(token.ExpiredTime == -1 || token.ExpiredTime >= getDBTimestampTx(tx)) {
+		updates["status"] = common.TokenStatusEnabled
+	}
+	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(updates).Error
 }
 
 func ReconcileTaskAccountingCache(ctx context.Context, taskRowID int64) error {

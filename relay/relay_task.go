@@ -255,12 +255,30 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 9. 发送请求
+	// A Sora-compatible primary can share a public model with an opt-in
+	// backup. Retain ambiguous deliveries on the original funded route.
+	soraSubmit := c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/videos" &&
+		(info.ChannelType == constant.ChannelTypeSora || info.ChannelType == constant.ChannelTypeOpenAI)
+	pending := func(id string) *TaskSubmitResult {
+		return &TaskSubmitResult{Platform: constant.TaskPlatformCangyuanVideo, PublicTaskID: info.PublicTaskID,
+			UpstreamTaskID: id, Quota: info.PriceData.Quota}
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if soraSubmit && errors.Is(err, channel.ErrVideoDeliveryUnknown) {
+			return pending(""), nil
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
 	if resp != nil && resp.StatusCode != http.StatusOK {
-		responseBody, _ := io.ReadAll(resp.Body)
+		defer resp.Body.Close()
+		responseBody, readErr := io.ReadAll(resp.Body)
+		if soraSubmit {
+			id, refused := service.VideoAcknowledgement(responseBody, resp.StatusCode)
+			if readErr != nil || !refused {
+				return pending(id), nil
+			}
+		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}
 
@@ -276,6 +294,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 11. 解析响应
 	upstreamTaskID, taskData, taskErr := adaptor.DoResponse(c, resp, info)
 	if taskErr != nil {
+		if soraSubmit {
+			id, _ := service.VideoAcknowledgement(taskData, resp.StatusCode)
+			return pending(id), nil
+		}
 		return nil, taskErr
 	}
 
@@ -504,6 +526,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	}
 
 	if originTask.Platform == constant.TaskPlatformCangyuanVideo {
+		if !service.CanReadVideo(c, originTask) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
+		}
 		return service.CangyuanVideoResponse(originTask), nil
 	}
 

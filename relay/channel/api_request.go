@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	common2 "github.com/QuantumNous/new-api/common"
@@ -784,6 +785,8 @@ func isInboundRequestContextError(c *gin.Context, err error) bool {
 	return contextErr != nil && errors.Is(err, contextErr)
 }
 
+var ErrVideoDeliveryUnknown = errors.New("video delivery unknown")
+
 func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	fullRequestURL, err := a.BuildRequestURL(info)
 	if err != nil {
@@ -799,8 +802,17 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	var wroteHeaders atomic.Bool
+	if req.Method == http.MethodPost && c.Request.URL.Path == "/v1/videos" {
+		req.GetBody = nil
+		trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
+		if wroteHeaders.Load() {
+			return nil, ErrVideoDeliveryUnknown
+		}
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
 	return resp, nil

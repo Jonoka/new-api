@@ -129,6 +129,7 @@ type TaskBillingContext struct {
 }
 
 const TaskProtocolOpenAIImageTasks = "openai_image_tasks"
+const TaskProtocolOpenAIVideoPending = "openai_video_pending"
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
 // 旧数据没有 UpstreamTaskID 时，TaskID 本身就是上游 ID

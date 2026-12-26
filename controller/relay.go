@@ -1005,6 +1005,7 @@ func RelayTask(c *gin.Context) {
 	}()
 
 	var result *relay.TaskSubmitResult
+	var pendingDispatch *model.MediaDispatch
 	var taskErr *dto.TaskError
 	var pendingTaskFailure *channelFailureSnapshot
 	var pendingTaskError *dto.TaskError
@@ -1092,6 +1093,15 @@ func RelayTask(c *gin.Context) {
 
 		result, taskErr = relay.RelayTaskSubmit(c, relayInfo)
 		if taskErr == nil {
+			if result.Platform == constant.TaskPlatformCangyuanVideo {
+				raw, readErr := bodyStorage.Bytes()
+				key := videoKeyHash(c)
+				if readErr != nil {
+					// Retain the order even if the request can no longer be replayed.
+					key = ""
+				}
+				pendingDispatch = service.PendingSoraDispatch(relayInfo, key, raw, result.UpstreamTaskID)
+			}
 			break
 		}
 		capture.buf.Reset()
@@ -1157,6 +1167,15 @@ func RelayTask(c *gin.Context) {
 		task.Quota = result.Quota
 		task.Data = result.TaskData
 		task.Action = relayInfo.Action
+		if pendingDispatch != nil {
+			task.Dispatch = pendingDispatch
+			if relayInfo.ChannelType == constant.ChannelTypeOpenAI {
+				task.PrivateData.TaskProtocol = model.TaskProtocolOpenAIVideoPending
+			}
+			task.Status = model.TaskStatusQueued
+			task.PrivateData.UpstreamTaskID = ""
+			task.Properties.UpstreamModelName = ""
+		}
 		if handoffErr := service.HandoffTaskBilling(c, relayInfo, task, "", result.Quota); handoffErr != nil {
 			common.SysError("persist task billing error: " + handoffErr.Error())
 			taskErr = service.TaskErrorWrapperLocal(handoffErr, "persist_task_billing_failed", http.StatusInternalServerError)
@@ -1165,6 +1184,9 @@ func RelayTask(c *gin.Context) {
 			capture.wroteHeader = false
 			service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, result.Quota, handoffErr)
 		} else {
+			if pendingDispatch != nil {
+				c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(task))
+			}
 			service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, result.Quota, nil)
 			service.FinishChannelMetricAttempt(c, relayInfo, nil, false, "")
 			metricErr = nil

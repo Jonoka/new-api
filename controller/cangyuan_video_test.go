@@ -58,7 +58,7 @@ func TestAsyncTaskCangyuanLifecycle(t *testing.T) {
 					t.Error("bad legacy request")
 				}
 				w.WriteHeader(504)
-				fmt.Fprint(w, `{"task_id":"remote-one","data":{"extra":true}}`)
+				fmt.Fprint(w, `{"task_id":"remote-one","status":504,"data":{"extra":true}}`)
 			case 2:
 				if request.Model != sora.CangyuanPinned || request.Duration != 15 {
 					t.Error("bad mapped request")
@@ -91,7 +91,14 @@ func TestAsyncTaskCangyuanLifecycle(t *testing.T) {
 		case "/v1/videos/remote-three":
 			fmt.Fprint(w, `{"id":"remote-three","status":"completed","video_url":"https://cdn.example/recovered.mp4"}`)
 		case "/v1/videos/remote-two":
-			fmt.Fprint(w, `{"id":"remote-two","status":"failed","error":"internal"}`)
+			switch round {
+			case 4:
+				fmt.Fprint(w, `{"status":"failed"}`)
+			case 5:
+				fmt.Fprint(w, `{"id":"remote-two","task_id":"other","status":"failed"}`)
+			default:
+				fmt.Fprint(w, `{"task_id":"remote-two","status":"failed","data":{"error":"internal"}}`)
+			}
 		default:
 			t.Error("unexpected provider path")
 		}
@@ -117,6 +124,8 @@ func TestAsyncTaskCangyuanLifecycle(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		c.Set("id", owner)
+		c.Set("token_id", token.Id)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "fg-same")
 		c.Params = gin.Params{{Key: "task_id", Value: id}}
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+id, nil)
 		RelayTaskFetch(c)
@@ -167,6 +176,11 @@ func TestAsyncTaskCangyuanLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, exists)
 	require.Equal(t, task.Quota, failed.Quota)
+	for range 2 {
+		poll(failed)
+		require.EqualValues(t, model.TaskStatusQueued, failed.Status)
+		require.Equal(t, 1000, failed.Quota)
+	}
 	poll(failed)
 	require.EqualValues(t, model.TaskStatusFailure, failed.Status)
 	require.Zero(t, failed.Quota)
@@ -201,7 +215,7 @@ func TestAsyncTaskCangyuanLifecycle(t *testing.T) {
 	require.NotEqual(t, gjson.Get(first.Body.String(), "id").String(), gjson.Get(second.Body.String(), "id").String())
 	require.EqualValues(t, 5, posts.Load())
 	require.NoError(t, service.PollCangyuanVideos())
-	require.EqualValues(t, 4, gets.Load())
+	require.EqualValues(t, 6, gets.Load())
 
 	// Recover an unknown acceptance by binding only the verified receipt.
 	unknown, exists, err := model.GetByTaskId(user.Id, gjson.Get(first.Body.String(), "id").String())
@@ -243,7 +257,7 @@ func TestAsyncTaskCangyuanOptInScope(t *testing.T) {
 			migrateAsyncTaskControllerFixture(t, db)
 			user, token := seedAsyncTaskControllerFunding(t, db, 20000)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprint(w, `{"id":"standard","status":"queued"}`)
+				fmt.Fprint(w, `{"id":"standard","task_id":"standard","status":"queued","data":[{"url":"https://cdn.example/test.mp4"}],"usage":{"total_tokens":55}}`)
 			}))
 			t.Cleanup(server.Close)
 			ch := seedAsyncTaskControllerChannel(t, db, fixture.kind, "standard", server.URL, dto.ChannelOtherSettings{CangyuanVideoEnabled: fixture.flag})
@@ -256,6 +270,20 @@ func TestAsyncTaskCangyuanOptInScope(t *testing.T) {
 			require.NoError(t, db.Where("user_id = ?", user.Id).First(&task).Error)
 			require.NotEqual(t, constant.TaskPlatformCangyuanVideo, task.Platform)
 			require.Equal(t, "standard", task.PrivateData.UpstreamTaskID)
+			fetch := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(fetch)
+			ctx.Set("id", user.Id)
+			ctx.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+task.TaskID, nil)
+			RelayTaskFetch(ctx)
+			require.Equal(t, 200, fetch.Code)
+			for _, response := range []*httptest.ResponseRecorder{recorder, fetch} {
+				require.NotContains(t, response.Body.String(), "standard")
+				require.Equal(t, task.TaskID, gjson.Get(response.Body.String(), "id").String())
+				require.Equal(t, task.TaskID, gjson.Get(response.Body.String(), "task_id").String())
+			}
+			require.Equal(t, "https://cdn.example/test.mp4", gjson.Get(fetch.Body.String(), "data.0.url").String())
+			require.EqualValues(t, 55, gjson.Get(fetch.Body.String(), "usage.total_tokens").Int())
 		})
 	}
 }

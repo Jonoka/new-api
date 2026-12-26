@@ -13,6 +13,12 @@ import (
 
 func TestAsyncTaskCangyuanSubscriptionRefund(t *testing.T) {
 	require.NoError(t, model.DB.AutoMigrate(&model.MediaDispatch{}))
+	for _, scenario := range []string{"same-period", "legacy-null-epoch", "late-failure", "late-rejection"} {
+		t.Run(scenario, func(t *testing.T) { checkVideoSubscriptionRefund(t, scenario) })
+	}
+}
+
+func checkVideoSubscriptionRefund(t *testing.T, scenario string) {
 	user, token, info, task := prepareTaskHandoff(t)
 	plan := &model.SubscriptionPlan{
 		Title: "video subscription", DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1,
@@ -36,12 +42,40 @@ func TestAsyncTaskCangyuanSubscriptionRefund(t *testing.T) {
 	require.Equal(t, 1000, wallet)
 	require.Equal(t, 700, remaining)
 	require.Equal(t, 300, used)
+	var owner model.TaskSubmission
+	require.NoError(t, model.DB.Where("task_row_id = ?", task.ID).First(&owner).Error)
+	require.NotNil(t, owner.SubscriptionResetTime)
+	require.Equal(t, sub.LastResetTime, *owner.SubscriptionResetTime)
+	var expected int64
+	switch scenario {
+	case "legacy-null-epoch":
+		require.NoError(t, model.DB.Model(&owner).Update("subscription_reset_time", nil).Error)
+	case "late-failure", "late-rejection":
+		expected = 200
+		require.NoError(t, model.DB.Model(sub).Updates(map[string]any{
+			"amount_used": expected, "last_reset_time": time.Now().Unix(),
+		}).Error)
+	}
+	if scenario == "late-rejection" {
+		require.NoError(t, model.DB.Model(task.Dispatch).Update("created_at", time.Now().Unix()-180).Error)
+		require.NoError(t, ReconcileVideo(task.ID, task.TaskID, "", true, 1))
+		require.NoError(t, PollCangyuanVideos())
+		require.NoError(t, model.DB.First(task, task.ID).Error)
+		require.EqualValues(t, model.TaskStatusFailure, task.Status)
+	}
 	for range 2 {
 		_, err := RefundTaskQuota(context.Background(), task, model.TaskStatusQueued, "synthetic rejection")
 		require.NoError(t, err)
+		require.NoError(t, model.RecoverTaskAccounting(t.Context(), 100))
 	}
 	require.NoError(t, model.DB.First(sub, sub.Id).Error)
-	require.Zero(t, sub.AmountUsed)
+	require.Equal(t, expected, sub.AmountUsed)
+	require.NoError(t, model.DB.First(user, user.Id).Error)
+	require.Zero(t, user.UsedQuota)
+	require.Equal(t, 1, user.RequestCount)
+	var refunds int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("user_id = ? AND type = ? AND quota = ?", user.Id, model.LogTypeRefund, 300).Count(&refunds).Error)
+	require.EqualValues(t, 1, refunds)
 	wallet, remaining, used = readGroupBillingWallet(t, user.Id, token.Id)
 	require.Equal(t, 1000, wallet)
 	require.Equal(t, 1000, remaining)

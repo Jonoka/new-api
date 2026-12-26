@@ -17,6 +17,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
 )
 
 var videoProviderID = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,190}$`)
@@ -40,25 +43,47 @@ func (r *CangyuanRoute) Fingerprint() string {
 }
 
 type videoReceipt struct {
-	ID       string `json:"id"`
-	TaskID   string `json:"task_id"`
-	Status   string `json:"status"`
-	VideoURL string `json:"video_url"`
-	Data     []struct {
-		URL string `json:"url"`
-	} `json:"data"`
-	Usage map[string]any `json:"usage"`
+	ID       string
+	Status   string
+	VideoURL string
+	Usage    map[string]any
+	Rejected bool
 }
 
-func (v videoReceipt) providerID() string {
-	if v.ID != "" {
-		return v.ID
+// Provider error envelopes can contain numeric statuses or object-shaped data.
+// Neither optional field may suppress a valid receipt or authorize a refund.
+func parseVideoReceipt(raw []byte) videoReceipt {
+	var fields map[string]any
+	if common.Unmarshal(raw, &fields) != nil {
+		return videoReceipt{}
 	}
-	return v.TaskID
-}
-
-func (v videoReceipt) matches(id string) bool {
-	return id != "" && (v.ID == "" || v.ID == id) && (v.TaskID == "" || v.TaskID == id)
+	var v videoReceipt
+	for _, field := range []string{"id", "task_id"} {
+		value, exists := fields[field]
+		if !exists || value == nil || value == "" {
+			continue
+		}
+		id, ok := value.(string)
+		if !ok || !videoProviderID.MatchString(id) || (v.ID != "" && v.ID != id) {
+			return videoReceipt{}
+		}
+		v.ID = id
+	}
+	v.Status, _ = fields["status"].(string)
+	v.VideoURL, _ = fields["video_url"].(string)
+	v.Usage, _ = fields["usage"].(map[string]any)
+	if data, ok := fields["data"].([]any); ok && len(data) > 0 && v.VideoURL == "" {
+		first, _ := data[0].(map[string]any)
+		v.VideoURL, _ = first["url"].(string)
+	}
+	v.Rejected = v.Status == "failed"
+	switch detail := fields["error"].(type) {
+	case string:
+		v.Rejected = v.Rejected || strings.TrimSpace(detail) != ""
+	case map[string]any:
+		v.Rejected = v.Rejected || len(detail) > 0
+	}
+	return v
 }
 
 func (r *CangyuanRoute) exchange(id string, body []byte) (videoReceipt, int, int) {
@@ -94,40 +119,61 @@ func (r *CangyuanRoute) exchange(id string, body []byte) (videoReceipt, int, int
 			retryAfter = int(time.Until(until).Seconds()) + 1
 		}
 	}
-	var receipt videoReceipt
 	const maxResponse = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil || len(raw) > maxResponse {
 		return videoReceipt{}, 0, retryAfter
 	}
-	if id == "" {
-		// A nonstandard error envelope may carry a valid task ID alongside
-		// differently typed result fields. Preserve that ID even on a 504.
-		var ack struct {
-			ID     string `json:"id"`
-			TaskID string `json:"task_id"`
-			Error  any    `json:"error"`
-			Status string `json:"status"`
-		}
-		if common.Unmarshal(raw, &ack) != nil {
-			return videoReceipt{}, 0, retryAfter
-		}
-		if ack.ID == "" && ack.TaskID == "" && ack.Error == nil && ack.Status != "failed" {
-			return videoReceipt{}, 0, retryAfter
-		}
-		receipt.ID, receipt.TaskID = ack.ID, ack.TaskID
-	} else if common.Unmarshal(raw, &receipt) != nil {
-		return videoReceipt{}, 0, retryAfter
+	return parseVideoReceipt(raw), resp.StatusCode, retryAfter
+}
+
+// VideoAcknowledgement classifies non-success responses before a retry can
+// switch adapters. Only a definite refusal without a receipt allows retry.
+func VideoAcknowledgement(raw []byte, code int) (string, bool) {
+	v := parseVideoReceipt(raw)
+	return v.ID, v.refused(code)
+}
+
+func (v videoReceipt) refused(code int) bool {
+	if v.ID != "" || !v.Rejected {
+		return false
 	}
-	return receipt, resp.StatusCode, retryAfter
+	switch code {
+	case 400, 401, 403, 422, 429:
+		return true
+	}
+	return false
+}
+
+func videoRef(routeHash, id string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(routeHash+"\x00"+id)))
+}
+
+// Freeze the ordinary primary for reconciliation only. The poller independently
+// validates the current URL and credentials before it can issue a GET.
+func PendingSoraDispatch(info *relaycommon.RelayInfo, keyHash string, raw []byte, providerID string) *model.MediaDispatch {
+	route := &CangyuanRoute{strings.TrimRight(info.ChannelBaseUrl, "/"), info.ApiKey, info.ChannelSetting.Proxy}
+	return route.NewDispatch(keyHash, raw, providerID)
+}
+
+func (r *CangyuanRoute) NewDispatch(keyHash string, raw []byte, providerID string) *model.MediaDispatch {
+	if keyHash == "" {
+		keyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(common.GetUUID())))
+	}
+	row := &model.MediaDispatch{KeyHash: keyHash, BodyHash: fmt.Sprintf("%x", sha256.Sum256(raw)), RouteHash: r.Fingerprint()}
+	if providerID != "" {
+		row.ProviderID = providerID
+		row.ProviderRef = common.GetPointer(videoRef(row.RouteHash, providerID))
+		row.NextPoll = time.Now().Unix()
+	}
+	return row
 }
 
 func resolveVideo(row *model.MediaDispatch, id string, operator int) error {
 	if id != "" && !videoProviderID.MatchString(id) {
 		return model.ErrTaskAccountingConflict
 	}
-	ref := fmt.Sprintf("%x", sha256.Sum256([]byte(row.RouteHash+"\x00"+id)))
-	return model.ResolveMediaDispatch(row, id, ref, operator)
+	return model.ResolveMediaDispatch(row, id, videoRef(row.RouteHash, id), operator)
 }
 
 // A process exit on either side of the POST leaves a visible unresolved row.
@@ -138,16 +184,9 @@ func (r *CangyuanRoute) Submit(task *model.Task, body []byte) {
 		return
 	}
 	v, code, _ := r.exchange("", body)
-	id := v.providerID()
-	if id != "" && !v.matches(id) {
+	id := v.ID
+	if id == "" && !v.refused(code) {
 		return
-	}
-	if id == "" {
-		switch code {
-		case 400, 401, 403, 422, 429:
-		default:
-			return
-		}
 	}
 	if err := resolveVideo(task.Dispatch, id, 0); err != nil {
 		common.SysError(fmt.Sprintf("video receipt needs reconciliation for row %d", task.ID))
@@ -173,6 +212,33 @@ func ReconcileVideo(rowID int64, localID, providerID string, rejected bool, oper
 	return resolveVideo(&row, providerID, operator)
 }
 
+func CanReadVideo(c *gin.Context, task *model.Task) bool {
+	if task == nil || task.UserId != c.GetInt("id") || task.PrivateData.TokenId <= 0 || task.PrivateData.TokenId != c.GetInt("token_id") {
+		return false
+	}
+	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+		limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+		if !limits[ratio_setting.FormatMatchingModelName(task.Properties.OriginModelName)] {
+			return false
+		}
+	}
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	if CheckTokenGroupRatioLimit(c, userGroup, task.Group) != nil {
+		return false
+	}
+	groups := strings.Split(group, ",")
+	if group == "auto" {
+		groups = GetUserAutoGroup(userGroup)
+	}
+	for _, allowed := range groups {
+		if strings.TrimSpace(allowed) == task.Group && task.Group != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func CangyuanVideoResponse(task *model.Task) []byte {
 	progress, _ := strconv.Atoi(strings.TrimSuffix(task.Progress, "%"))
 	out := map[string]any{
@@ -184,8 +250,7 @@ func CangyuanVideoResponse(task *model.Task) []byte {
 		out["video_url"] = link
 		out["data"] = []map[string]string{{"url": link, "kind": "video"}}
 		out["completed_at"] = task.FinishTime
-		var data videoReceipt
-		if common.Unmarshal(task.Data, &data) == nil && len(data.Usage) > 0 {
+		if data := parseVideoReceipt(task.Data); len(data.Usage) > 0 {
 			out["usage"] = data.Usage
 		}
 	}

@@ -50,8 +50,12 @@ func pollCangyuanVideo(row model.MediaDispatch) error {
 		_, err := RefundTaskQuota(context.Background(), task, task.Status, "Video submission rejected")
 		return err
 	}
+	expectedType := constant.ChannelTypeSora
+	if task.PrivateData.TaskProtocol == model.TaskProtocolOpenAIVideoPending {
+		expectedType = constant.ChannelTypeOpenAI
+	}
 	ch, err := model.GetChannelById(task.ChannelId, true)
-	if err != nil || ch.Type != constant.ChannelTypeSora || ch.ChannelInfo.IsMultiKey || !videoProviderID.MatchString(row.ProviderID) {
+	if err != nil || ch.Type != expectedType || ch.ChannelInfo.IsMultiKey || !videoProviderID.MatchString(row.ProviderID) {
 		return deferVideoPoll(&row, 0)
 	}
 	// GetSetting repairs malformed configuration by writing the channel.
@@ -65,7 +69,7 @@ func pollCangyuanVideo(row model.MediaDispatch) error {
 		return deferVideoPoll(&row, 0)
 	}
 	v, code, retryAfter := route.exchange(row.ProviderID, nil)
-	if code != http.StatusOK || !v.matches(row.ProviderID) || v.providerID() == "" {
+	if code != http.StatusOK || v.ID != row.ProviderID {
 		return deferVideoPoll(&row, retryAfter)
 	}
 	previous := task.Status
@@ -86,9 +90,6 @@ func pollCangyuanVideo(row model.MediaDispatch) error {
 		return err
 	case "completed":
 		link := v.VideoURL
-		if link == "" && len(v.Data) > 0 {
-			link = v.Data[0].URL
-		}
 		u, err := url.Parse(link)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 			return deferVideoPoll(&row, 0)

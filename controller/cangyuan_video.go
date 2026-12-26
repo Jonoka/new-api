@@ -35,6 +35,14 @@ func videoError(status int, code string) *dto.TaskError {
 // Authenticate first. A replay still works after a channel is withdrawn or
 // distribution now chooses a different source.
 func ReplayVideo(c *gin.Context) {
+	if c.Request.Method == http.MethodGet {
+		task, found, err := model.GetByTaskId(c.GetInt("id"), c.Param("task_id"))
+		if err == nil && found && task.Platform == constant.TaskPlatformCangyuanVideo && service.CanReadVideo(c, task) {
+			c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(task))
+			c.Abort()
+		}
+		return
+	}
 	if c.Request.Method != http.MethodPost || c.Request.URL.Path != "/v1/videos" {
 		return
 	}
@@ -49,6 +57,10 @@ func ReplayVideo(c *gin.Context) {
 }
 
 func existingVideo(c *gin.Context) (*model.Task, *dto.TaskError) {
+	keys := c.Request.Header.Values("Idempotency-Key")
+	if len(keys) > 1 || (len(keys) == 1 && (strings.TrimSpace(keys[0]) == "" || len(keys[0]) > 255)) {
+		return nil, videoError(400, "invalid_idempotency_key")
+	}
 	keyHash := videoKeyHash(c)
 	if keyHash == "" {
 		return nil, nil
@@ -60,6 +72,13 @@ func existingVideo(c *gin.Context) (*model.Task, *dto.TaskError) {
 	if row == nil {
 		return nil, nil
 	}
+	if c.ContentType() != "application/json" || c.Request.URL.RawQuery != "" {
+		return nil, videoError(400, "unsupported_video_request")
+	}
+	task, err := model.GetTaskByRowID(row.TaskRowID)
+	if err != nil || task.Platform != constant.TaskPlatformCangyuanVideo || !service.CanReadVideo(c, task) {
+		return nil, videoError(409, "video_owner_conflict")
+	}
 	store, err := common.GetBodyStorage(c)
 	if err != nil {
 		return nil, videoError(400, "invalid_video_body")
@@ -67,10 +86,6 @@ func existingVideo(c *gin.Context) (*model.Task, *dto.TaskError) {
 	raw, err := store.Bytes()
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != row.BodyHash {
 		return nil, videoError(409, "idempotency_key_conflict")
-	}
-	task, err := model.GetTaskByRowID(row.TaskRowID)
-	if err != nil || task.UserId != c.GetInt("id") || task.PrivateData.TokenId != c.GetInt("token_id") || task.Platform != constant.TaskPlatformCangyuanVideo {
-		return nil, videoError(409, "video_owner_conflict")
 	}
 	return task, nil
 }
@@ -80,10 +95,6 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 	if c.Request.URL.Path != "/v1/videos" || c.ContentType() != "application/json" || c.Request.URL.RawQuery != "" ||
 		info.ChannelIsMultiKey || info.TokenId <= 0 || info.SkipTokenQuota || info.IsPlayground {
 		return nil, videoError(400, "unsupported_video_request")
-	}
-	keys := c.Request.Header.Values("Idempotency-Key")
-	if len(keys) > 1 || (len(keys) == 1 && (strings.TrimSpace(keys[0]) == "" || len(keys[0]) > 255)) {
-		return nil, videoError(400, "invalid_idempotency_key")
 	}
 	if task, taskErr := existingVideo(c); task != nil || taskErr != nil {
 		if info.Billing != nil {
@@ -133,11 +144,7 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 		OriginModelName: info.OriginModelName, ModelPrice: price.ModelPrice, ModelPriceUnit: price.ModelPriceUnit,
 		GroupRatio: price.GroupRatioInfo.GroupRatio, PerCallBilling: true,
 	}
-	keyHash := videoKeyHash(c)
-	if keyHash == "" {
-		keyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(common.GetUUID())))
-	}
-	task.Dispatch = &model.MediaDispatch{KeyHash: keyHash, BodyHash: fmt.Sprintf("%x", sha256.Sum256(raw)), RouteHash: route.Fingerprint()}
+	task.Dispatch = route.NewDispatch(videoKeyHash(c), raw, "")
 	dispatch := task.Dispatch
 	if err := service.HandoffTaskBilling(c, info, task, "", price.Quota); err != nil {
 		// Concurrent claim losers must release only their own reservation.

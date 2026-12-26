@@ -24,24 +24,27 @@ const waitFor = async (check, description, timeout = 90000) => {
   throw new Error(`Timed out: ${description}`);
 };
 let videoPosts = 0;
+let crashPosts = 0;
 let restarted = false;
-const videoRequest = async (port, id = '') => {
+const videoRequest = async (port, id = '', name = 'video', idem = 'video-fixture', expected = 200) => {
   const response = await fetch(`http://127.0.0.1:${port}/v1/videos${id ? '/' + id : ''}`, {
     method: id ? 'GET' : 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: 'Bearer sk-dwalletvideo',
-      'Idempotency-Key': 'video-fixture',
+      Authorization: 'Bearer sk-dwallet' + name,
+      'Idempotency-Key': idem,
     },
-    body: id ? undefined : JSON.stringify({ model: 'd-wallet-video', prompt: 'light', duration: 15 }),
+    body: id ? undefined : JSON.stringify({ model: 'd-wallet-' + name, prompt: name, duration: 15 }),
     signal: AbortSignal.timeout(30000),
   });
-  assert.equal(response.status, 200, 'video entry failed');
+  assert.equal(response.status, expected, 'video entry failed');
+  if (expected !== 200) return;
   const receipt = await response.json();
-  assert.equal(receipt.model, 'd-wallet-video');
+  assert.equal(receipt.model, 'd-wallet-' + name);
   assert.equal(receipt.id, receipt.task_id);
   assert.match(receipt.id, /^task_/);
   assert.ok(!JSON.stringify(receipt).includes('fixture-provider-id'));
+  assert.ok(!JSON.stringify(receipt).includes('crash-provider-id'));
   return receipt;
 };
 const gateway = http.createServer(async (req, res) => {
@@ -49,6 +52,12 @@ const gateway = http.createServer(async (req, res) => {
     assert.equal(req.headers.authorization, 'Bearer d-ci-gateway');
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    if (req.url === '/v1/videos/crash-provider-id') {
+      assert.equal(req.method, 'GET');
+      assert.ok(restarted);
+      res.end(JSON.stringify({ task_id: 'crash-provider-id', status: 'failed', data: { error: 'fixture' } }));
+      return;
+    }
     if (req.url === '/v1/videos/fixture-provider-id') {
       assert.equal(req.method, 'GET');
       res.setHeader('Content-Type', 'application/json');
@@ -62,13 +71,25 @@ const gateway = http.createServer(async (req, res) => {
     }
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (req.url === '/v1/videos') {
-      videoPosts++;
       assert.equal(req.method, 'POST');
       assert.equal(body.model, 'dreamina-seedance-2.0-fast@ID70376');
       assert.equal(body.duration, 15);
+      if (body.prompt === 'crash') {
+        crashPosts++;
+        if (crashPosts === 1) {
+          // Accepted at the provider, but the process dies before any reply.
+          pending.push(res);
+          return;
+        }
+        assert.equal(crashPosts, 2);
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'refused' } }));
+        return;
+      }
+      videoPosts++;
       assert.equal(query('SELECT count(*) FROM media_dispatches'), '1');
       res.writeHead(504, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ task_id: 'fixture-provider-id' }));
+      res.end(JSON.stringify({ task_id: 'fixture-provider-id', status: 504 }));
       return;
     }
     assert.equal(req.url, '/v1/chat/completions');
@@ -134,11 +155,20 @@ try {
   assert.equal(video.id, duplicate.id);
   assert.equal(videoPosts, 1);
   assert.equal(query("SELECT count(*) FROM media_dispatches WHERE provider_id='fixture-provider-id'"), '1');
+  const interrupted = videoRequest(38001, '', 'crash').then(() => 'unexpected reply', () => 'interrupted');
+  await waitFor(() => crashPosts === 1, 'provider accepted before receipt persistence', 15000);
+  const unresolved = "FROM media_dispatches d JOIN tasks t ON t.id=d.task_row_id JOIN users u ON u.id=t.user_id WHERE u.username='d-wallet-crash' AND d.provider_id='' AND NOT d.rejected AND d.next_poll=0";
+  const crashed = JSON.parse(query("SELECT json_build_object('id',t.task_id,'row',t.id) " + unresolved));
+  assert.match(crashed.id, /^task_[A-Za-z0-9]+$/);
+  assert.equal(state('crash').remain, 0);
   const abandoned = [request('restart', 0, 90000), request('restart', 1, 90000)].map((p) => p.catch(() => ({ status: 0 })));
   await waitFor(() => calls.get('restart') === 2, 'two reserved requests reached upstream', 30000);
   assert.equal(state('restart').wallet, 8000);
   assert.equal(state('restart').remain, 8000);
+  assert.equal(pending.length, 3);
+  assert.equal(pending[0].destroyed, false, 'video response must still be withheld at process exit');
   execFileSync('docker', ['kill', 'newapi-batch-d-a', 'newapi-batch-d-b']);
+  assert.equal(await interrupted, 'interrupted');
   await Promise.all(abandoned);
   for (const response of pending) response.destroy();
   restarted = true;
@@ -147,6 +177,36 @@ try {
   await waitFor(() => state('restart').wallet === 12000 && state('restart').remain === 12000, 'expired ordinary reservation recovery');
   assert.deepEqual(state('restart'), { wallet: 12000, remain: 12000, tokenUsed: 0, used: 0, channelUsed: 0, requests: 0 });
   assert.equal(calls.get('restart'), 2, 'recovery must never contact upstream');
+  assert.equal(query('SELECT count(*) ' + unresolved), '1');
+  assert.equal((await videoRequest(38001, '', 'crash')).id, crashed.id);
+  assert.equal((await videoRequest(38001, crashed.id, 'crash')).status, 'queued');
+  await videoRequest(38001, '', 'crash', 'another', 401);
+  await videoRequest(38001, crashed.id, 'video', 'ignored', 400);
+  query("UPDATE tokens SET status=2 WHERE name='d-wallet-crash'");
+  await videoRequest(38001, crashed.id, 'crash', 'ignored', 401);
+  query("UPDATE tokens SET status=1, expired_time=1 WHERE name='d-wallet-crash'");
+  await videoRequest(38001, '', 'crash', 'video-fixture', 401);
+  query("UPDATE tokens SET expired_time=-1 WHERE name='d-wallet-crash'");
+  assert.equal((await videoRequest(38001, crashed.id, 'crash')).status, 'queued');
+  assert.equal(crashPosts, 1);
+  // Advance only the synthetic dispatch age. The production delay is enforced.
+  assert.ok(Number.isSafeInteger(crashed.row));
+  query('UPDATE media_dispatches SET created_at=created_at-180 WHERE task_row_id=' + crashed.row);
+  const operator = query("SELECT id,access_token FROM users WHERE username='d-video-operator'").split('|');
+  const bind = await fetch('http://127.0.0.1:38001/api/task/cangyuan/reconcile', {
+    method: 'POST', signal: AbortSignal.timeout(10000),
+    headers: { Authorization: 'Bearer ' + operator[1], 'New-Api-User': operator[0], 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task_row_id: crashed.row, task_id: crashed.id, provider_id: 'crash-provider-id' }),
+  });
+  assert.equal(bind.status, 200);
+  assert.equal((await bind.json()).success, true);
+  await waitFor(() => state('crash').remain === 2000, 'reconciled video refund');
+  assert.equal((await videoRequest(38001, crashed.id, 'crash')).status, 'failed');
+  assert.equal(crashPosts, 1, 'recovery must not resubmit a lost receipt');
+  assert.equal((await videoRequest(38001, '', 'crash', 'another')).status, 'failed');
+  assert.equal(crashPosts, 2);
+  assert.deepEqual(state('crash'), { wallet: 12000, remain: 2000, tokenUsed: 0, used: 0, channelUsed: 0, requests: 2 });
+  console.log('Lost receipt recovered by root reconciliation without replay. Exhausted token reads and refund verified.');
   await waitFor(async () => (await videoRequest(38001, video.id)).status === 'completed', 'video recovery');
   const replay = await videoRequest(38001);
   assert.equal(replay.id, video.id);

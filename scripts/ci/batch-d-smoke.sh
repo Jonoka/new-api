@@ -101,6 +101,20 @@ for target in c production; do
     exit 1
   fi
   cleanup
+  if [ "$target" = production ]; then
+    # Keep the original rehearsal read-only. Exercise delivery and writes on
+    # a separate copy with the dedicated channels and abilities withdrawn.
+    docker exec "$TEST_POSTGRES_CONTAINER" createdb -U postgres -T newapi_candidate_smoke newapi_video_rollback
+    query "UPDATE channels SET status=2 WHERE name IN ('d-wallet-video','d-wallet-crash');
+      UPDATE abilities SET enabled=false WHERE model IN ('d-wallet-video','d-wallet-crash')" newapi_video_rollback
+    test "$(financial_snapshot newapi_video_rollback)" = "$snapshot"
+    start newapi-batch-d-a 38001 "$rollback_image" newapi_video_rollback
+    timeout 90s node scripts/ci/batch-d-video-rollback.mjs
+    test "$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}/{{.RestartCount}}' newapi-batch-d-a)" = running/healthy/0
+    docker logs newapi-batch-d-a > "$RUNNER_TEMP/batch-d-video-rollback.log" 2>&1
+    if grep -Eiq 'panic:|fatal error:|failed to initialize database|failed to migrate' "$RUNNER_TEMP/batch-d-video-rollback.log"; then exit 1; fi
+    cleanup
+  fi
   printf 'Drained %s rollback preserved financial snapshot %s.\n' "$target" "$snapshot"
 done
 printf 'D multi-process admission, ordinary restart recovery and drained C/production rollback passed.\n'
