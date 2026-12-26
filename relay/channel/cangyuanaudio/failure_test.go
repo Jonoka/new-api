@@ -63,6 +63,8 @@ func TestMuseFailureAndAmbiguity(t *testing.T) {
 		want             error
 	}{
 		{504, "remote", "gateway timeout", "remote", nil},
+		{504, "remote", `{"id":"remote"}`, "remote", nil},
+		{504, "remote", `{"object":"video.task"}`, "", ErrUncertain},
 		{504, "remote", `{"id":"other"}`, "", ErrUncertain},
 		{504, "", `{"id":"remote","object":"video.task","type":"video"}`, "", ErrUncertain},
 		{400, "", `{"error":{"message":"private diagnostic"}}`, "", ErrRejected},
@@ -77,6 +79,8 @@ func TestMuseFailureAndAmbiguity(t *testing.T) {
 		{200, "", `{"object":"audio.task","type":"speech","id":"remote","status":"unknown"}`, "remote", ErrUncertain},
 		{429, "", `{"error":{"message":"private diagnostic"}}`, "", ErrRejected},
 		{429, "", `{}`, "", ErrUncertain},
+		{429, "", `{"task_id":"remote","error":{"message":"ambiguous"}}`, "", ErrUncertain},
+		{200, "", `{"id":"remote","task_id":"unknown","object":"audio.task","type":"speech","status":"failed"}`, "", ErrUncertain},
 		{200, "", strings.Repeat(" ", maxReceipt+1), "", ErrUncertain},
 	} {
 		resp := &http.Response{Header: http.Header{}, StatusCode: test.code, Body: io.NopCloser(strings.NewReader(test.body))}
@@ -91,11 +95,20 @@ func TestMuseFailureAndAmbiguity(t *testing.T) {
 		}
 	}
 	client := syntheticClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/audio/tasks/limited" {
+			w.Header().Set("Retry-After", "45")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":{"message":"limited"}}`)
+			return
+		}
 		io.WriteString(w, failed)
 	})
 	ctx := t.Context()
 	for _, async := range []bool{false, true} {
 		delivery := Delivery{Type: "speech", Format: "mp3", Async: async}
+		limited, pollErr := client.Poll(ctx, delivery, "limited")
+		require.ErrorIs(t, pollErr, ErrUncertain)
+		require.EqualValues(t, 45, limited.RetryAfter.Seconds())
 		_, err := client.Poll(ctx, delivery, "../unsafe")
 		require.ErrorIs(t, err, ErrRequest)
 		_, err = client.Poll(ctx, delivery, "other")

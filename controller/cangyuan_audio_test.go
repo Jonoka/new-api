@@ -94,3 +94,22 @@ func TestCangyuanAudioSynchronousReplay(t *testing.T) {
 	require.Equal(t, 1, user.RequestCount)
 	require.Zero(t, user.Quota)
 }
+
+func TestCangyuanAudioRejectVideoParent(t *testing.T) {
+	db := videoRecoveryDB(t)
+	user, token := seedAsyncTaskControllerFunding(t, db, 3000)
+	require.NoError(t, db.Model(user).Update("group", "fg-same").Error)
+	for _, action := range []string{"speech", "transcription"} {
+		t.Run(action, func(t *testing.T) {
+			parent := model.Task{UserId: user.Id, TaskID: model.GenerateTaskID(), Platform: constant.TaskPlatformCangyuanAudio, Group: "fg-same", Action: action, Status: model.TaskStatusSuccess, Progress: "100%", PrivateData: model.TaskPrivateData{TokenId: token.Id}}
+			require.NoError(t, db.Create(&parent).Error)
+			require.False(t, parent.HasNativeVideoMetadata())
+			rec := videoEntry(videoEntryRouter(), token.Key, http.MethodPost, "/v1/videos/"+parent.TaskID+"/remix", "audio-parent-"+action)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			require.Equal(t, "task_not_exist", gjson.Get(rec.Body.String(), "code").String())
+			var count int64
+			require.NoError(t, db.Model(&model.TaskSubmission{}).Count(&count).Error)
+			require.Zero(t, count)
+		})
+	}
+}

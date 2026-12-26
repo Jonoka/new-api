@@ -148,7 +148,7 @@ func (t *Task) IsNativeVideoDispatch() bool {
 // Native video and async images can share a numeric channel platform and the
 // textGenerate action. Older native videos may lack both a path and an action.
 func (t *Task) HasNativeVideoMetadata() bool {
-	if t.PrivateData.ClientPlatform != "" || strings.Contains(t.PrivateData.PollPath, "/images/") ||
+	if t.Platform == constant.TaskPlatformCangyuanAudio || t.PrivateData.ClientPlatform != "" || strings.Contains(t.PrivateData.PollPath, "/images/") ||
 		(t.PrivateData.TaskProtocol != "" && !t.IsNativeVideoDispatch()) {
 		return false
 	}

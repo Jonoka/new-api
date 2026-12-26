@@ -285,7 +285,7 @@ func ResolveNativeRemix(c *gin.Context, task *model.Task, ch *model.Channel, pub
 	var other dto.ChannelOtherSettings
 	if (ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &settings) != nil) ||
 		(ch.OtherSettings != "" && common.UnmarshalJsonStr(ch.OtherSettings, &other) != nil) ||
-		(ch.Type == constant.ChannelTypeSora && other.CangyuanVideoEnabled) {
+		other.CangyuanAudioEnabled || (ch.Type == constant.ChannelTypeSora && other.CangyuanVideoEnabled) {
 		return "", 0, denied
 	}
 	providerID, hash := task.GetUpstreamTaskID(), task.PrivateData.NativeRouteHash

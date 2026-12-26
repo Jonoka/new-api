@@ -68,7 +68,8 @@ func (r *AudioRoute) DispatchAudio(task *model.Task, order *audio.Order, info *r
 	if terminal {
 		delay = 65
 	}
-	next := time.Now().Unix() + int64(delay)
+	// The database epoch can round up by one second on PostgreSQL.
+	next := max(time.Now().Unix(), task.Dispatch.CreatedAt) + int64(delay)
 	if err := model.ResolveMediaDispatchAt(task.Dispatch, s.ProviderID, videoRef(task.Dispatch.RouteHash, s.ProviderID), 0, next); err != nil {
 		return err
 	}

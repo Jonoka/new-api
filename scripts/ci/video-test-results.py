@@ -20,6 +20,7 @@ required = {
     "TestCanvasImageTaskSubmitPreservesMultipartEdit",
 }
 for suite, cases in {
+    "TestCangyuanAudioRejectVideoParent": ["speech", "transcription"],
     "TestCangyuanAudioDecision": ["sqlite", "mysql", "postgres"],
     "TestCangyuanAudioSubscription": ["same-period", "late-failure", "late-rejection"],
     "TestTaskAccountingMediaDispatchCrossDatabase": ["sqlite", "mysql", "postgres"],

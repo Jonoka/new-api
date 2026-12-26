@@ -110,6 +110,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		writeRelayErrorResponse(c, ws, relayFormat, newAPIError, requestId)
 	}()
 
+	// Bind keyed speech to the caller's bytes before any configured masking.
+	var speechHash string
+	if relayFormat == types.RelayFormatOpenAIAudio && dedicatedAudio(c) && c.Request.URL.Path == "/v1/audio/speech" && c.GetHeader("Idempotency-Key") != "" {
+		store, err := common.GetBodyStorage(c)
+		if err != nil {
+			newAPIError = relayRequestParseError(err)
+			return
+		}
+		raw, err := store.Bytes()
+		if err != nil {
+			newAPIError = audioError(400, "invalid_audio_request")
+			return
+		}
+		speechHash = service.VideoBodyHash(c, raw)
+	}
 	filterResult, err := service.ApplySensitiveFilterToRequestBody(c, relayFormat)
 	if err != nil {
 		newAPIError = relayRequestParseError(err)
@@ -122,7 +137,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	if relayFormat == types.RelayFormatOpenAIAudio && dedicatedAudio(c) {
-		relayInfo, newAPIError = relayCangyuanAudio(c)
+		relayInfo, newAPIError = relayCangyuanAudio(c, speechHash)
 		return
 	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)

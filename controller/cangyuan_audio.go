@@ -122,7 +122,7 @@ func AudioTaskFetch(c *gin.Context) {
 	deliverAudio(c, task, true)
 }
 
-func relayCangyuanAudio(c *gin.Context) (*relaycommon.RelayInfo, *types.NewAPIError) {
+func relayCangyuanAudio(c *gin.Context, speechHash string) (*relaycommon.RelayInfo, *types.NewAPIError) {
 	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
 	if err != nil {
 		return nil, audioError(400, "invalid_audio_request")
@@ -175,6 +175,9 @@ func relayCangyuanAudio(c *gin.Context) (*relaycommon.RelayInfo, *types.NewAPIEr
 	}
 	dispatch := route.NewDispatch(service.VideoKeyHash(c), nil, "")
 	dispatch.BodyHash = order.BodyHash
+	if speechHash != "" {
+		dispatch.BodyHash = speechHash
+	}
 	task.Dispatch = dispatch
 	if admissionErr == nil && service.HandoffTaskBilling(c, info, task, "", price.Quota) == nil {
 		service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, price.Quota, nil)

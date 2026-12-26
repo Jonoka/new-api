@@ -131,6 +131,7 @@ func (c *Client) exchange(ctx context.Context, method, path, contentType string,
 
 type receipt struct {
 	ID       string          `json:"id"`
+	TaskID   string          `json:"task_id"`
 	Object   string          `json:"object"`
 	Type     string          `json:"type"`
 	Status   string          `json:"status"`
@@ -160,9 +161,13 @@ type Snapshot struct {
 
 func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, error) {
 	snapshot := Snapshot{ProviderID: expected, delivery: delivery}
-	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
+	retry := resp.Header.Get("Retry-After")
+	if seconds, err := strconv.Atoi(retry); err == nil && seconds > 0 {
 		snapshot.RetryAfter = time.Duration(min(seconds, 3600)) * time.Second
+	} else if until, err := http.ParseTime(retry); err == nil && until.After(time.Now()) {
+		snapshot.RetryAfter = min(time.Until(until)+time.Second, time.Hour)
 	}
+	uncertain := snapshot
 	headerID := resp.Header.Get("X-Cangyuan-Task-Id")
 	if headerID != "" && (!ValidProviderID(headerID) || len(resp.Header.Values("X-Cangyuan-Task-Id")) != 1 ||
 		(expected != "" && headerID != expected)) {
@@ -180,7 +185,17 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 		}
 		return snapshot, ErrUncertain
 	}
-	if timeout && result.ID == "" && headerID != "" {
+	if result.TaskID != "" {
+		if result.ID != "" && result.ID != result.TaskID {
+			return uncertain, ErrUncertain
+		}
+		result.ID = result.TaskID
+	}
+	if timeout && headerID != "" {
+		if (result.ID != "" && result.ID != headerID) || (result.Object != "" && result.Object != "audio.task") ||
+			(result.Type != "" && result.Type != delivery.Type) || (result.Model != "" && result.Model != expectedModel(delivery.Type)) {
+			return uncertain, ErrUncertain
+		}
 		return snapshot, nil
 	}
 	// An error querying an existing task cannot reject the original order.
@@ -196,11 +211,11 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 		}
 	}
 	if !ValidProviderID(result.ID) || (headerID != "" && headerID != result.ID) || (expected != "" && result.ID != expected) {
-		return Snapshot{ProviderID: expected}, ErrUncertain
+		return uncertain, ErrUncertain
 	}
 	if result.Object != "audio.task" || result.Type != delivery.Type ||
 		(result.Model != "" && result.Model != expectedModel(delivery.Type)) {
-		return Snapshot{ProviderID: expected}, ErrUncertain
+		return uncertain, ErrUncertain
 	}
 	snapshot.ProviderID = result.ID
 	if timeout {

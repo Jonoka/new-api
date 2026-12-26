@@ -1,8 +1,6 @@
 package model
 
-import (
-	"github.com/QuantumNous/new-api/constant"
-)
+import "github.com/QuantumNous/new-api/constant"
 
 // AudioTaskResult is deliberately separate from list queries and accounting
 // JSON. A result can exceed MySQL TEXT and belongs only to the submitting token.
