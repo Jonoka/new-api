@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 
 	"gorm.io/gorm"
 )
@@ -81,26 +82,32 @@ type AsyncTaskHandoffRequest struct {
 }
 
 type TaskTerminalDecision struct {
-	TaskRowID      int64
-	ExpectedStatus TaskStatus
-	Status         TaskStatus
-	Progress       string
-	StartTime      int64
-	FinishTime     int64
-	FailReason     string
-	ResultURL      string
-	Data           []byte
-	FinalQuota     int
-	Reason         string
+	MediaOperator   int
+	MediaProviderID string
+	MediaLocalID    string
+	MediaPlatform   constant.TaskPlatform
+	TaskRowID       int64
+	ExpectedStatus  TaskStatus
+	Status          TaskStatus
+	Progress        string
+	StartTime       int64
+	FinishTime      int64
+	FailReason      string
+	ResultURL       string
+	Data            []byte
+	FinalQuota      int
+	Reason          string
 }
 
 type taskTerminalFields struct {
-	Progress   string `json:"progress"`
-	StartTime  int64  `json:"start_time"`
-	FinishTime int64  `json:"finish_time"`
-	FailReason string `json:"fail_reason,omitempty"`
-	ResultURL  string `json:"result_url,omitempty"`
-	Data       []byte `json:"data,omitempty"`
+	VideoOperator int    `json:"video_operator,omitempty"`
+	AudioOperator int    `json:"audio_operator,omitempty"`
+	Progress      string `json:"progress"`
+	StartTime     int64  `json:"start_time"`
+	FinishTime    int64  `json:"finish_time"`
+	FailReason    string `json:"fail_reason,omitempty"`
+	ResultURL     string `json:"result_url,omitempty"`
+	Data          []byte `json:"data,omitempty"`
 }
 
 type TaskTerminalDecisionResult struct {
@@ -158,6 +165,28 @@ func PersistAsyncTaskHandoffTx(tx *gorm.DB, req AsyncTaskHandoffRequest) (*TaskA
 		}
 		if result.RowsAffected != 1 {
 			return nil, ErrTaskAccountingConflict
+		}
+	}
+
+	if task.Platform == constant.TaskPlatformCangyuanVideo || task.Platform == constant.TaskPlatformCangyuanAudio {
+		switch {
+		case req.ExpectedStatus == TaskStatusSubmitted && task.IsNativeVideoDispatch() && task.Dispatch == nil:
+			var row MediaDispatch
+			if err := tx.Where("task_row_id = ? AND rejected = ?", task.ID, false).First(&row).Error; err != nil {
+				return nil, err
+			}
+		case task.Dispatch == nil || task.Dispatch.KeyHash == "" || task.Dispatch.BodyHash == "":
+			return nil, errors.New("missing media dispatch identity")
+		case req.ExpectedStatus == TaskStatusSubmitted:
+			if err := replaceRefusedDispatchTx(tx, task); err != nil {
+				return nil, err
+			}
+		default:
+			task.Dispatch.TaskRowID = task.ID
+			task.Dispatch.CreatedAt = now
+			if err := tx.Create(task.Dispatch).Error; err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -293,6 +322,35 @@ func AcceptTaskTerminalDecision(ctx context.Context, decision TaskTerminalDecisi
 		if err := lockForUpdate(tx).Where("id = ?", decision.TaskRowID).First(&task).Error; err != nil {
 			return err
 		}
+		if decision.MediaOperator != 0 {
+			var row MediaDispatch
+			if err := lockForUpdate(tx).Where("task_row_id = ?", task.ID).First(&row).Error; err != nil {
+				return err
+			}
+			if task.Platform != decision.MediaPlatform || task.TaskID == "" || task.TaskID != decision.MediaLocalID || decision.MediaOperator < 1 || row.ProviderID == "" ||
+				row.ProviderID != decision.MediaProviderID || row.Rejected || row.CreatedAt <= 0 || row.CreatedAt > getDBTimestampTx(tx)-120 {
+				return ErrTaskAccountingConflict
+			}
+			if task.Platform == constant.TaskPlatformCangyuanAudio {
+				if decision.Status != TaskStatusFailure || decision.FinalQuota != 0 || decision.ResultURL != "" || len(decision.Data) != 0 ||
+					task.UserId != accounting.UserID || task.PrivateData.TokenId != accounting.TokenID || task.ChannelId != accounting.ChannelID ||
+					accounting.FundingSource != task.PrivateData.BillingSource || accounting.SubscriptionID != task.PrivateData.SubscriptionId ||
+					(accounting.DecisionID == "" && task.Status != TaskStatusQueued && task.Status != TaskStatusInProgress) {
+					return ErrTaskAccountingConflict
+				}
+			} else if task.Platform != constant.TaskPlatformCangyuanVideo {
+				return ErrTaskAccountingConflict
+			}
+			if accounting.DecisionID != "" {
+				var previous taskTerminalFields
+				if common.Unmarshal([]byte(accounting.DecisionJSON), &previous) != nil ||
+					(task.Platform == constant.TaskPlatformCangyuanAudio && previous.AudioOperator != decision.MediaOperator) ||
+					(task.Platform == constant.TaskPlatformCangyuanVideo && previous.VideoOperator != decision.MediaOperator) ||
+					accounting.DecisionStatus != decision.Status || previous.ResultURL != decision.ResultURL {
+					return ErrTaskAccountingConflict
+				}
+			}
+		}
 		if accounting.DecisionID != "" {
 			outcome = TaskTerminalDecisionResult{Won: false, Applied: accounting.MoneyApplied, Accounting: accounting, Task: task}
 			return nil
@@ -301,10 +359,30 @@ func AcceptTaskTerminalDecision(ctx context.Context, decision TaskTerminalDecisi
 			outcome = TaskTerminalDecisionResult{Won: false, Applied: false, Accounting: accounting, Task: task}
 			return nil
 		}
+		if task.Platform == constant.TaskPlatformCangyuanAudio {
+			if decision.Status == TaskStatusSuccess {
+				if len(decision.Data) == 0 || decision.FinalQuota != accounting.ChargedQuota {
+					return ErrTaskAccountingConflict
+				}
+				// The winning decision and the verified result survive a crash together.
+				// Keep payloads out of decision_json (TEXT) and public task projections.
+				if err := tx.Create(&AudioTaskResult{TaskRowID: task.ID, Body: decision.Data}).Error; err != nil {
+					return err
+				}
+			} else if decision.FinalQuota != 0 {
+				return ErrTaskAccountingConflict
+			}
+			decision.Data, decision.ResultURL = nil, ""
+		}
 		fields := taskTerminalFields{
 			Progress: decision.Progress, StartTime: decision.StartTime, FinishTime: decision.FinishTime,
 			FailReason: cleanTaskAccountingReason(decision.FailReason), ResultURL: decision.ResultURL,
 			Data: append([]byte(nil), decision.Data...),
+		}
+		if task.Platform == constant.TaskPlatformCangyuanAudio {
+			fields.AudioOperator = decision.MediaOperator
+		} else {
+			fields.VideoOperator = decision.MediaOperator
 		}
 		payload, err := common.Marshal(fields)
 		if err != nil {
@@ -450,6 +528,11 @@ func ApplyTaskAccountingDecision(ctx context.Context, taskRowID int64) (*TaskTer
 			return errors.New("task row disappeared during accounting")
 		}
 		now := getDBTimestampTx(tx)
+		if task.Platform == constant.TaskPlatformCangyuanVideo || task.Platform == constant.TaskPlatformCangyuanAudio {
+			if err := tx.Model(&MediaDispatch{}).Where("task_row_id = ?", taskRowID).Update("next_poll", 0).Error; err != nil {
+				return err
+			}
+		}
 		accounting.MoneyApplied = true
 		accounting.MoneyAppliedAt = now
 		accounting.CachePending = true
@@ -489,8 +572,27 @@ func applyTaskFundingDeltaTx(tx *gorm.DB, accounting *TaskAccounting, delta int)
 			return err
 		}
 		var subscription UserSubscription
-		if err := lockForUpdate(tx).Where("id = ?", accounting.SubscriptionID).First(&subscription).Error; err != nil {
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", accounting.SubscriptionID, accounting.UserID).First(&subscription).Error; err != nil {
 			return err
+		}
+		if delta < 0 {
+			// Transfer freezes the reservation epoch. A reset has already released
+			// that usage, but the token, counters and refund event still settle.
+			var submission TaskSubmission
+			result := tx.Where("task_row_id = ?", accounting.TaskRowID).Limit(1).Find(&submission)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 0 {
+				if submission.State != TaskSubmissionStateTransferred || submission.UserID != accounting.UserID ||
+					submission.SubscriptionID != subscription.Id || submission.FundingSource != accounting.FundingSource {
+					return ErrTaskSubmissionConflict
+				}
+				// Legacy owners without an epoch retain the original delta policy.
+				if epoch := submission.SubscriptionResetTime; epoch != nil && *epoch != subscription.LastResetTime {
+					return nil
+				}
+			}
 		}
 		if _, err := checkedTaskAccountingInt64(subscription.AmountUsed, int64(delta)); err != nil {
 			return err
@@ -543,10 +645,7 @@ func applyTaskTokenDeltaTx(tx *gorm.DB, tokenID, delta int) error {
 	if used < 0 {
 		return errors.New("task accounting would make token used quota negative")
 	}
-	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(map[string]any{
-		"remain_quota": remain,
-		"used_quota":   used,
-	}).Error
+	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(tokenQuotaUpdates(tx, &token, remain, used)).Error
 }
 
 func ReconcileTaskAccountingCache(ctx context.Context, taskRowID int64) error {

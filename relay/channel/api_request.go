@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	common2 "github.com/QuantumNous/new-api/common"
@@ -672,15 +673,25 @@ func selectRelayHTTPClient(c *gin.Context, info *common.RelayInfo) (*http.Client
 	return service.GetHttpClient(), nil
 }
 
+func IsNativeVideoSubmit(info *common.RelayInfo) bool {
+	return info != nil && info.RelayMode == constant.RelayModeVideoSubmit && info.ChannelMeta != nil &&
+		(info.ChannelType == rootconstant.ChannelTypeSora || info.ChannelType == rootconstant.ChannelTypeOpenAI)
+}
+
 func applyRelayRedirectPolicy(client *http.Client, info *common.RelayInfo) *http.Client {
-	if client == nil || info == nil || info.RelayMode != constant.RelayModeAlphaSearch {
+	if client == nil || info == nil {
 		return client
 	}
-	alphaClient := *client
-	alphaClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+	if info.RelayMode != constant.RelayModeAlphaSearch && !IsNativeVideoSubmit(info) {
+		return client
+	}
+	// Keep the native body factory for independent readers. A redirect must
+	// never authorize a second upstream submission.
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return &alphaClient
+	return &noRedirect
 }
 
 // newRelayHTTPRequest 继承入口请求上下文，使客户端断开或后台任务超时能够
@@ -740,6 +751,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 	callIndex := service.BeginChannelMetricUpstreamCall(c)
+	if IsNativeVideoSubmit(info) && info.TaskSubmissionTaskRowID > 0 {
+		if err := service.CheckVideoDispatch(req.Context()); err != nil {
+			service.CompleteChannelMetricUpstreamHeader(c, callIndex, 0, err)
+			return nil, ErrVideoDeliveryUnknown
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		statusCode := 0
@@ -784,6 +801,8 @@ func isInboundRequestContextError(c *gin.Context, err error) bool {
 	return contextErr != nil && errors.Is(err, contextErr)
 }
 
+var ErrVideoDeliveryUnknown = errors.New("video delivery unknown")
+
 func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	fullRequestURL, err := a.BuildRequestURL(info)
 	if err != nil {
@@ -799,8 +818,16 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	var wroteHeaders atomic.Bool
+	if req.Method == http.MethodPost && IsNativeVideoSubmit(info) {
+		trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
+		if wroteHeaders.Load() {
+			return nil, ErrVideoDeliveryUnknown
+		}
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
 	return resp, nil

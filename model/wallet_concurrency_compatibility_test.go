@@ -24,25 +24,78 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 	}{
 		{"wallet", 6000, 60000}, {"token", 60000, 6000}, {"stale", 100, 100},
 		{"trust", 6000000, 6000000}, {"refund", 12000, 12000}, {"restart", 12000, 12000},
-		{"cache", 12000, 12000},
+		{"cache", 12000, 12000}, {"video", 12000, 12000},
+		{"crash", 12000, 2000}, {"sora", 12000, 12000},
+		{"mixed", 12000, 12000}, {"remix", 12000, 12000},
+		{"muse", 12000, 2000}, {"speech", 12000, 12000}, {"dictate", 12000, 12000}, {"ordinary", 12000, 12000},
 	} {
 		name := "d-wallet-" + fixture.name
 		user := &User{Username: name, Password: "ci-only", Quota: fixture.wallet,
 			Status: common.UserStatusEnabled, Group: "default", AffCode: name}
 		user.SetSetting(dto.UserSetting{BillingPreference: "wallet_only", QuotaWarningThreshold: 1})
+		if fixture.name == "video" || fixture.name == "muse" {
+			user.AccessToken = common.GetPointer(common.GetUUID())
+		}
 		require.NoError(t, db.Create(user).Error)
 		token := &Token{UserId: user.Id, Key: "dwallet" + fixture.name, Name: name,
 			Status: common.TokenStatusEnabled, RemainQuota: fixture.token, Group: "default",
 			ModelLimitsEnabled: true, ModelLimits: name}
 		require.NoError(t, token.Insert())
+		if fixture.name == "muse" {
+			second := &Token{UserId: user.Id, Key: "dwalletsecond", Name: "audio-secondary", Status: common.TokenStatusEnabled, RemainQuota: 2000, Group: "default"}
+			require.NoError(t, second.Insert())
+		}
 		channel := &Channel{Name: name, Type: constant.ChannelTypeOpenAI,
 			Key: "d-ci-gateway", Status: common.ChannelStatusEnabled,
 			BaseURL: common.GetPointer("http://127.0.0.2:38080"), Models: name,
 			Group: "default", Weight: common.GetPointer(uint(1)), Priority: common.GetPointer(int64(100)),
 			AutoBan: common.GetPointer(0)}
+		if fixture.name == "muse" || fixture.name == "speech" || fixture.name == "dictate" {
+			mapped := "muse-asr"
+			if fixture.name == "speech" {
+				mapped = "muse-tts"
+			}
+			channel.ModelMapping = common.GetPointer(fmt.Sprintf(`{"%s":"%s"}`, name, mapped))
+			channel.BaseURL = common.GetPointer("https://muse.test:38443")
+			channel.SetOtherSettings(dto.ChannelOtherSettings{CangyuanAudioEnabled: true, CangyuanAudioResultHosts: "files.test"})
+		} else if fixture.name == "video" || fixture.name == "crash" {
+			channel.Type = constant.ChannelTypeSora
+			channel.SetOtherSettings(dto.ChannelOtherSettings{CangyuanVideoEnabled: true})
+			channel.ModelMapping = common.GetPointer(fmt.Sprintf(`{"%s":"dreamina-seedance-2.0-fast@ID70376"}`, name))
+		} else if fixture.name == "sora" {
+			channel.Type = constant.ChannelTypeSora
+		}
 		require.NoError(t, channel.Insert())
+		if fixture.name == "remix" {
+			parent := Task{UserId: user.Id, ChannelId: channel.Id, TaskID: "task_remix_parent", Group: "default",
+				Platform: constant.TaskPlatform(fmt.Sprint(channel.Type)), Status: TaskStatusSuccess, Progress: "100%",
+				Properties: Properties{OriginModelName: name}, PrivateData: TaskPrivateData{TokenId: token.Id, UpstreamTaskID: "remote-parent"}}
+			parent.SetData(map[string]string{"id": "remote-parent", "model": name, "status": "completed"})
+			require.NoError(t, db.Create(&parent).Error)
+			image := Task{UserId: user.Id, ChannelId: channel.Id, TaskID: "task_remix_image", Group: parent.Group,
+				Platform: parent.Platform, Status: TaskStatusSuccess, Progress: "100%", Action: constant.TaskActionTextGenerate,
+				Properties: parent.Properties, PrivateData: TaskPrivateData{TokenId: token.Id, UpstreamTaskID: "remote-image", RequestPath: "/v1/images/generations"}}
+			require.NoError(t, db.Create(&image).Error)
+		}
+		if fixture.name == "mixed" {
+			backup := &Channel{Name: "mixed-backup", Type: constant.ChannelTypeSora, Key: channel.Key,
+				Status: common.ChannelStatusEnabled, BaseURL: channel.BaseURL, Group: channel.Group, Models: name,
+				Weight: channel.Weight, Priority: common.GetPointer(int64(1)), AutoBan: channel.AutoBan,
+				ModelMapping: common.GetPointer(`{"d-wallet-mixed":"dreamina-seedance-2.0-fast@ID70376"}`)}
+			backup.SetOtherSettings(dto.ChannelOtherSettings{CangyuanVideoEnabled: true})
+			require.NoError(t, backup.Insert())
+		}
+		if fixture.name == "sora" {
+			legacy := Task{UserId: user.Id, ChannelId: channel.Id, TaskID: "task_legacy_video", Group: "default",
+				Platform: constant.TaskPlatform(fmt.Sprint(channel.Type)), Status: TaskStatusSuccess, Progress: "100%"}
+			legacy.SetData(map[string]string{"status": "completed", "video_url": "https://cdn.example/legacy.mp4"})
+			require.NoError(t, db.Create(&legacy).Error)
+		}
 		prices[name] = 0.004
 	}
+	// Isolated synthetic operator for the authenticated reconciliation endpoint.
+	require.NoError(t, db.Create(&User{Username: "d-video-operator", AffCode: "d-video-operator", Password: "ci-only",
+		Role: common.RoleRootUser, Status: common.UserStatusEnabled, AccessToken: common.GetPointer(common.GetUUID())}).Error)
 	priceJSON, err := common.Marshal(prices)
 	require.NoError(t, err)
 	for key, value := range map[string]string{"ModelPrice": string(priceJSON), "RetryTimes": "0", "LogConsumeEnabled": "true"} {

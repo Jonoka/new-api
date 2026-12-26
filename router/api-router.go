@@ -515,6 +515,7 @@ func SetApiRouter(router *gin.Engine) {
 			// 前端通过带用户标识的 API 请求按需读取图片；跨用户权限由控制器实时校验。
 			taskRoute.GET("/:task_id/content/:index", middleware.UserAuth(), controller.GetTaskImageContent)
 			taskRoute.GET("/", middleware.AdminAuth(), controller.GetAllTask)
+			taskRoute.POST("/cangyuan/reconcile", middleware.RootAuth(), middleware.CriticalRateLimit(), controller.ReconcileCangyuanVideo)
 		}
 
 		vendorRoute := apiRouter.Group("/vendors")

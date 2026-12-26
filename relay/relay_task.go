@@ -25,6 +25,7 @@ import (
 )
 
 type TaskSubmitResult struct {
+	ManagedVideo   *model.Task
 	UpstreamTaskID string
 	PublicTaskID   string
 	TaskData       []byte
@@ -67,8 +68,12 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
 	}
 
+	if originTask.Platform == constant.TaskPlatformCangyuanVideo && !originTask.IsNativeVideoDispatch() {
+		return service.TaskErrorWrapperLocal(errors.New("remix is unsupported"), "invalid_request", http.StatusBadRequest)
+	}
+
 	// 从原始任务推导模型名称
-	if info.OriginModelName == "" {
+	if info.OriginModelName == "" || info.Action == constant.TaskActionRemix {
 		if originTask.Properties.OriginModelName != "" {
 			info.OriginModelName = originTask.Properties.OriginModelName
 		} else if originTask.Properties.UpstreamModelName != "" {
@@ -91,8 +96,22 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
 	}
 	info.LockedChannel = ch
+	if info.ChannelMeta == nil {
+		info.ChannelMeta = &relaycommon.ChannelMeta{}
+	}
 
-	if originTask.ChannelId != info.ChannelId {
+	if info.Action == constant.TaskActionRemix && (originTask.IsNativeVideoDispatch() || ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeSora) {
+		providerID, keyIndex, err := service.ResolveNativeRemix(c, originTask, ch, info.OriginModelName)
+		if err != nil {
+			return service.TaskErrorWrapperLocal(err, "video_origin_unavailable", http.StatusForbidden)
+		}
+		info.OriginTaskID, info.LockedKeyIndex = providerID, &keyIndex
+		info.PublicParentTaskID = originTask.TaskID
+		info.UsingGroup = originTask.Group
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, info.UsingGroup)
+		common.SetContextKey(c, constant.ContextKeySelectedChannelGroup, info.UsingGroup)
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, info.UsingGroup)
+	} else if originTask.ChannelId != info.ChannelId {
 		key, _, newAPIError := ch.GetNextEnabledKey()
 		if newAPIError != nil {
 			return service.TaskErrorWrapper(newAPIError, "channel_no_available_key", newAPIError.StatusCode)
@@ -191,6 +210,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
 	}
 	info.PriceData = priceData
+	if channel.IsNativeVideoSubmit(info) && info.BaseTaskPrice == nil {
+		info.BaseTaskPrice = &priceData
+	}
 	for key, value := range presetRatios {
 		info.PriceData.AddOtherRatio(key, value)
 	}
@@ -251,12 +273,63 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 9. 发送请求
+	// A Sora-compatible primary can share a public model with an opt-in
+	// backup. Retain ambiguous deliveries on the original funded route.
+	soraSubmit := c.Request.Method == http.MethodPost && channel.IsNativeVideoSubmit(info)
+	var staged *model.Task
+	if soraSubmit && c.GetHeader("Idempotency-Key") != "" && info.TokenId > 0 && !info.SkipTokenQuota && !info.IsPlayground {
+		staged, err = service.StageNativeVideo(c, info)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(errors.New("video ownership conflict"), "video_claim_failed", http.StatusConflict)
+		}
+		original := c.Request
+		ctx, cancel := service.VideoDispatchContext(original.Context(), staged, info)
+		defer cancel()
+		c.Request = original.WithContext(ctx)
+		defer func() { c.Request = original }()
+	}
+	pending := func(id string) *TaskSubmitResult {
+		return &TaskSubmitResult{Platform: constant.TaskPlatformCangyuanVideo, PublicTaskID: info.PublicTaskID,
+			UpstreamTaskID: id, Quota: info.PriceData.Quota}
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
+	if staged != nil {
+		var id string
+		refused := err != nil && !errors.Is(err, channel.ErrVideoDeliveryUnknown)
+		if resp != nil {
+			defer resp.Body.Close()
+			const limit = 1 << 20
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if readErr == nil && len(raw) <= limit {
+				id, refused = service.VideoAcknowledgement(raw, resp.StatusCode)
+			}
+		}
+		if !service.FinishNativeVideo(info, staged, id, refused) {
+			return &TaskSubmitResult{ManagedVideo: staged, Quota: staged.Quota}, nil
+		}
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
+		}
+		return nil, service.TaskErrorWrapper(errors.New("video request refused"), "fail_to_fetch_task", resp.StatusCode)
+	}
 	if err != nil {
+		if soraSubmit && errors.Is(err, channel.ErrVideoDeliveryUnknown) {
+			return pending(""), nil
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
 	if resp != nil && resp.StatusCode != http.StatusOK {
-		responseBody, _ := io.ReadAll(resp.Body)
+		defer resp.Body.Close()
+		responseBody, readErr := io.ReadAll(resp.Body)
+		if soraSubmit {
+			id, refused := service.VideoAcknowledgement(responseBody, resp.StatusCode)
+			if readErr != nil || !refused {
+				return pending(id), nil
+			}
+			if info.PublicParentTaskID != "" {
+				return nil, service.TaskErrorWrapper(errors.New("video remix refused"), "fail_to_fetch_task", resp.StatusCode)
+			}
+		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}
 
@@ -272,6 +345,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 11. 解析响应
 	upstreamTaskID, taskData, taskErr := adaptor.DoResponse(c, resp, info)
 	if taskErr != nil {
+		if soraSubmit {
+			id, _ := service.VideoAcknowledgement(taskData, resp.StatusCode)
+			return pending(id), nil
+		}
 		return nil, taskErr
 	}
 
@@ -407,7 +484,7 @@ var fetchRespBuilders = map[int]func(c *gin.Context) (respBody []byte, taskResp 
 func RelayTaskFetch(c *gin.Context, relayMode int) (taskResp *dto.TaskError) {
 	respBuilder, ok := fetchRespBuilders[relayMode]
 	if !ok {
-		taskResp = service.TaskErrorWrapperLocal(errors.New("invalid_relay_mode"), "invalid_relay_mode", http.StatusBadRequest)
+		return service.TaskErrorWrapperLocal(errors.New("invalid_relay_mode"), "invalid_relay_mode", http.StatusBadRequest)
 	}
 
 	respBody, taskErr := respBuilder(c)
@@ -497,6 +574,13 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	if !exist {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
+	}
+
+	if originTask.Platform == constant.TaskPlatformCangyuanVideo {
+		if !service.CanReadVideo(c, originTask) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
+		}
+		return service.CangyuanVideoResponse(originTask), nil
 	}
 
 	isOpenAIVideoAPI := isOpenAIVideoRequestURI(c.Request.RequestURI)
@@ -731,6 +815,6 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		Progress:   task.Progress,
 		Properties: task.Properties,
 		Username:   task.Username,
-		Data:       task.Data,
+		Data:       task.PublicData(),
 	}
 }

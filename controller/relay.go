@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -109,6 +110,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		writeRelayErrorResponse(c, ws, relayFormat, newAPIError, requestId)
 	}()
 
+	// Bind keyed speech to the caller's bytes before any configured masking.
+	var speechHash string
+	if relayFormat == types.RelayFormatOpenAIAudio && dedicatedAudio(c) && c.Request.URL.Path == "/v1/audio/speech" && c.GetHeader("Idempotency-Key") != "" {
+		store, err := common.GetBodyStorage(c)
+		if err != nil {
+			newAPIError = relayRequestParseError(err)
+			return
+		}
+		raw, err := store.Bytes()
+		if err != nil {
+			newAPIError = audioError(400, "invalid_audio_request")
+			return
+		}
+		speechHash = service.VideoBodyHash(c, raw)
+	}
 	filterResult, err := service.ApplySensitiveFilterToRequestBody(c, relayFormat)
 	if err != nil {
 		newAPIError = relayRequestParseError(err)
@@ -120,6 +136,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	if relayFormat == types.RelayFormatOpenAIAudio && dedicatedAudio(c) {
+		relayInfo, newAPIError = relayCangyuanAudio(c, speechHash)
+		return
+	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		newAPIError = relayRequestParseError(err)
@@ -194,6 +214,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 
+		// A previous ordinary POST may already have been accepted. A retry
+		// must never turn that request into a second durable audio order.
+		if relayFormat == types.RelayFormatOpenAIAudio && dedicatedAudio(c) {
+			newAPIError = audioError(http.StatusConflict, "audio_route_conflict")
+			break
+		}
 		if delay := channelRetryDelay(channelRetryStates, channel.Id, time.Now()); delay > 0 {
 			logger.LogInfo(c, fmt.Sprintf("429 重试复用渠道 #%d，等待 %s", channel.Id, delay))
 			if !waitForRelayRetry(c, delay) {
@@ -959,6 +985,10 @@ func RelayTaskFetch(c *gin.Context) {
 		})
 		return
 	}
+	// Path2RelayMode cannot distinguish the video POST from the GET by prefix.
+	if c.Request.Method == http.MethodGet && strings.HasPrefix(c.Request.URL.Path, "/v1/videos/") {
+		relayInfo.RelayMode = relayconstant.RelayModeVideoFetchByID
+	}
 	if taskErr := relay.RelayTaskFetch(c, relayInfo.RelayMode); taskErr != nil {
 		respondTaskError(c, taskErr)
 	}
@@ -1001,6 +1031,7 @@ func RelayTask(c *gin.Context) {
 	}()
 
 	var result *relay.TaskSubmitResult
+	var pendingDispatch *model.MediaDispatch
 	var taskErr *dto.TaskError
 	var pendingTaskFailure *channelFailureSnapshot
 	var pendingTaskError *dto.TaskError
@@ -1020,6 +1051,13 @@ func RelayTask(c *gin.Context) {
 	if relayInfo.LockedChannel != nil {
 		// remix / continuation 必须绑定原任务渠道，不使用跨组预算。
 		maxRetries = common.RetryTimes
+		if relayInfo.LockedKeyIndex != nil {
+			if limitErr := middleware.CheckModelRequestRateLimitForGroup(c, relayInfo.UsingGroup); limitErr != nil {
+				metricErr = limitErr
+				respondTaskError(c, service.TaskErrorFromAPIError(limitErr))
+				return
+			}
+		}
 	}
 
 	for attemptIndex := 0; attemptIndex <= maxRetries; attemptIndex++ {
@@ -1028,8 +1066,8 @@ func RelayTask(c *gin.Context) {
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
 			channel = lockedCh
-			if retryParam.GetRetry() > 0 {
-				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
+			if retryParam.GetRetry() > 0 || relayInfo.LockedKeyIndex != nil {
+				if setupErr := middleware.SetupContextForSelectedChannelWithPreferredMultiKeyIndex(c, channel, relayInfo.OriginModelName, relayInfo.LockedKeyIndex); setupErr != nil {
 					if pendingTaskFailure != nil {
 						finalizePendingChannelFailure(c, relayInfo, pendingTaskFailure)
 						taskErr = pendingTaskError
@@ -1072,9 +1110,57 @@ func RelayTask(c *gin.Context) {
 		relayInfo.ResetAttemptState(time.Now())
 		service.BeginChannelMetricAttempt(c, relayInfo, channel.Id, channel.Name, channel.Type)
 
+		settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+		if channel.Type == constant.ChannelTypeSora && settings.CangyuanVideoEnabled {
+			var video *model.Task
+			video, taskErr = submitCangyuanVideo(c, relayInfo, bodyStorage)
+			metricErr = taskErrorToChannelMetricError(taskErr)
+			service.FinishChannelMetricAttempt(c, relayInfo, metricErr, false, "")
+			if taskErr != nil {
+				respondTaskError(c, taskErr)
+				return
+			}
+			c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(video))
+			return
+		}
+
+		if relayInfo.TaskSubmissionTaskRowID > 0 && channel.Type != constant.ChannelTypeSora && channel.Type != constant.ChannelTypeOpenAI {
+			taskErr = videoError(409, "unsupported_video_fallback")
+			break
+		}
 		result, taskErr = relay.RelayTaskSubmit(c, relayInfo)
 		if taskErr == nil {
+			if result.ManagedVideo != nil {
+				service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, result.Quota, nil)
+				service.FinishChannelMetricAttempt(c, relayInfo, nil, false, "")
+				c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(result.ManagedVideo))
+				return
+			}
+			if result.Platform == constant.TaskPlatformCangyuanVideo {
+				raw, readErr := bodyStorage.Bytes()
+				key := service.VideoKeyHash(c)
+				if readErr != nil {
+					// Retain the order even if the request can no longer be replayed.
+					key = ""
+				}
+				pendingDispatch = service.NativeVideoRoute(relayInfo).NewDispatch(key, raw, result.UpstreamTaskID)
+			}
 			break
+		}
+		if relayInfo.TaskSubmissionTaskRowID == 0 && service.VideoKeyHash(c) != "" &&
+			(channel.Type == constant.ChannelTypeSora || channel.Type == constant.ChannelTypeOpenAI) {
+			if winner, lookupErr := existingVideo(c); winner != nil {
+				service.FinishChannelMetricAttempt(c, relayInfo, nil, false, "")
+				c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(winner))
+				return
+			} else if lookupErr != nil {
+				taskErr = lookupErr
+				break
+			}
+			if taskErr.Code == "video_claim_failed" {
+				taskErr = videoError(503, "video_claim_failed")
+				break
+			}
 		}
 		capture.buf.Reset()
 		capture.statusCode = 0
@@ -1121,6 +1207,9 @@ func RelayTask(c *gin.Context) {
 			task.TaskID = result.PublicTaskID
 		}
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
+		if relaychannel.IsNativeVideoSubmit(relayInfo) && pendingDispatch == nil {
+			task.PrivateData.NativeRouteHash = service.NativeVideoRoute(relayInfo).Fingerprint()
+		}
 		task.PrivateData.RequestPath = relayInfo.RequestURLPath
 		task.PrivateData.BillingSource = relayInfo.BillingSource
 		task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
@@ -1139,6 +1228,13 @@ func RelayTask(c *gin.Context) {
 		task.Quota = result.Quota
 		task.Data = result.TaskData
 		task.Action = relayInfo.Action
+		if pendingDispatch != nil {
+			task.Dispatch = pendingDispatch
+			task.PrivateData.TaskProtocol = service.NativeVideoProtocol(relayInfo.ChannelType)
+			task.Status = model.TaskStatusQueued
+			task.PrivateData.UpstreamTaskID = ""
+			task.Properties.UpstreamModelName = ""
+		}
 		if handoffErr := service.HandoffTaskBilling(c, relayInfo, task, "", result.Quota); handoffErr != nil {
 			common.SysError("persist task billing error: " + handoffErr.Error())
 			taskErr = service.TaskErrorWrapperLocal(handoffErr, "persist_task_billing_failed", http.StatusInternalServerError)
@@ -1147,6 +1243,9 @@ func RelayTask(c *gin.Context) {
 			capture.wroteHeader = false
 			service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, result.Quota, handoffErr)
 		} else {
+			if pendingDispatch != nil {
+				c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(task))
+			}
 			service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, result.Quota, nil)
 			service.FinishChannelMetricAttempt(c, relayInfo, nil, false, "")
 			metricErr = nil
@@ -1202,7 +1301,8 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 		return true
 	}
 	if taskErr.StatusCode == 307 {
-		return true
+		info, _ := common.GetContextKeyType[*relaycommon.RelayInfo](c, constant.ContextKeyRelayInfo)
+		return !relaychannel.IsNativeVideoSubmit(info)
 	}
 	if taskErr.StatusCode/100 == 5 {
 		// 超时不重试

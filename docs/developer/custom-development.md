@@ -4,6 +4,8 @@
 
 ## 已落地能力
 
+- [沧元视频专渠](cangyuan-video.md) 处于候选验证阶段，默认关闭。首批仅支持固定价单条视频。无号订单需要人工核对。
+
 - 双前端与主题切换：Default、Classic 共用后端 API，发票、订阅、返利、通知中心和扩展都有入口。代码见 web/default/src/routes/\_authenticated、web/classic/src/App.jsx。
 - 多支付网关充值：EPay、Stripe、Creem、Waffo、Waffo Pancake、BEPUSDT、OKPay，含回调、重试和订单快照。代码见 controller/topup\_\*.go、model/topup.go。
 - 订阅计费和套餐：套餐 CRUD、启停、购买、周期配额重置、限制、退款和多渠道付款。路由为 /api/subscription/_、/api/subscription/admin/_。
@@ -28,6 +30,8 @@
 - /api/extension-admin/\*
 
 ## 继续开发的接口
+
+[Muse 语音合成与转写](cangyuan-audio.md)处于整合候选阶段，独立渠道默认关闭，按次结算并复用共享媒体派单与恢复机制。
 
 Batch D extends [wallet reservation concurrency](wallet-reservations.md) across
 ordinary sessions and remaining legacy relay callers, retaining B/C transaction

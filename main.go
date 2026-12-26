@@ -155,6 +155,8 @@ func main() {
 		gopool.Go(func() {
 			controller.UpdateTaskBulk()
 		})
+		gopool.Go(service.CangyuanPollingLoop)
+		gopool.Go(service.CangyuanAudioPollingLoop)
 	}
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 		common.BatchUpdateEnabled = true

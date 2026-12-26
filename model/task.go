@@ -5,6 +5,8 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -45,6 +47,7 @@ const (
 )
 
 type Task struct {
+	Dispatch   *MediaDispatch        `json:"-" gorm:"-"`
 	ID         int64                 `json:"id" gorm:"primary_key;AUTO_INCREMENT"`
 	CreatedAt  int64                 `json:"created_at" gorm:"index"`
 	UpdatedAt  int64                 `json:"updated_at"`
@@ -100,13 +103,19 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
-	Key            string `json:"key,omitempty"`
-	UpstreamTaskID string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	ResultURL      string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
-	RequestPath    string `json:"request_path,omitempty"`     // 提交任务时的本地请求路径，用于轮询选择上游兼容路径
-	PollPath       string `json:"poll_path,omitempty"`        // 提交成功时冻结的上游轮询路径模板
-	TaskProtocol   string `json:"task_protocol,omitempty"`    // 提交成功时冻结的上游任务协议
-	ClientPlatform string `json:"client_platform,omitempty"`  // 对外响应协议（例如 canvas_image）
+	AudioFormat        string `json:"audio_format,omitempty"`
+	AudioAsync         bool   `json:"audio_async,omitempty"`
+	PublicParentTaskID string `json:"public_parent_task_id,omitempty"`
+
+	NativeRouteHash string                  `json:"native_route_hash,omitempty"`
+	PendingVideoLog *TaskAccountingLogFacts `json:"pending_video_log,omitempty"`
+	Key             string                  `json:"key,omitempty"`
+	UpstreamTaskID  string                  `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	ResultURL       string                  `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	RequestPath     string                  `json:"request_path,omitempty"`     // 提交任务时的本地请求路径，用于轮询选择上游兼容路径
+	PollPath        string                  `json:"poll_path,omitempty"`        // 提交成功时冻结的上游轮询路径模板
+	TaskProtocol    string                  `json:"task_protocol,omitempty"`    // 提交成功时冻结的上游任务协议
+	ClientPlatform  string                  `json:"client_platform,omitempty"`  // 对外响应协议（例如 canvas_image）
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
 	BillingSource         string                       `json:"billing_source,omitempty"`          // "wallet" 或 "subscription"
 	SubscriptionId        int                          `json:"subscription_id,omitempty"`         // 订阅 ID，用于订阅退款
@@ -128,6 +137,71 @@ type TaskBillingContext struct {
 }
 
 const TaskProtocolOpenAIImageTasks = "openai_image_tasks"
+const TaskProtocolOpenAIVideoPending = "openai_video_pending"
+const TaskProtocolSoraVideoPending = "sora_video_pending"
+
+func (t *Task) IsNativeVideoDispatch() bool {
+	return t.Platform == constant.TaskPlatformCangyuanVideo &&
+		(t.PrivateData.TaskProtocol == TaskProtocolSoraVideoPending || t.PrivateData.TaskProtocol == TaskProtocolOpenAIVideoPending)
+}
+
+// Native video and async images can share a numeric channel platform and the
+// textGenerate action. Older native videos may lack both a path and an action.
+func (t *Task) HasNativeVideoMetadata() bool {
+	if t.Platform == constant.TaskPlatformCangyuanAudio || t.PrivateData.ClientPlatform != "" || strings.Contains(t.PrivateData.PollPath, "/images/") ||
+		(t.PrivateData.TaskProtocol != "" && !t.IsNativeVideoDispatch()) {
+		return false
+	}
+	switch t.Action {
+	case "", constant.TaskActionGenerate, constant.TaskActionTextGenerate, constant.TaskActionFirstTailGenerate,
+		constant.TaskActionReferenceGenerate, constant.TaskActionRemix:
+	default:
+		return false
+	}
+	path, _, _ := strings.Cut(t.PrivateData.RequestPath, "?")
+	if path == "" {
+		return true
+	}
+	path = strings.TrimPrefix(path, "/canvas")
+	return path == "/v1/videos" || path == "/v1/video/generations" ||
+		(strings.HasPrefix(path, "/v1/videos/") && strings.HasSuffix(path, "/remix"))
+}
+
+// PublicVideoData projects the original receipt at read time, including old
+// records without a verified local parent. Never trust a provider's parent ID.
+func (t *Task) PublicVideoData() ([]byte, error) {
+	var data map[string]any
+	if len(t.Data) > 0 {
+		if err := common.UnmarshalUseNumber(t.Data, &data); err != nil {
+			return nil, err
+		}
+	}
+	if data == nil {
+		data = make(map[string]any)
+	}
+	for field := range data {
+		if strings.EqualFold(field, "remixed_from_video_id") || strings.EqualFold(field, "id") || strings.EqualFold(field, "task_id") {
+			delete(data, field)
+		}
+	}
+	data["id"], data["task_id"] = t.TaskID, t.TaskID
+	if parent := t.PrivateData.PublicParentTaskID; parent != "" {
+		data["remixed_from_video_id"] = parent
+	}
+	return common.Marshal(data)
+}
+
+// History and generic task endpoints also expose the provider receipt.
+func (t *Task) PublicData() json.RawMessage {
+	if !t.IsNativeVideoDispatch() && t.Action != constant.TaskActionRemix && t.PrivateData.PublicParentTaskID == "" {
+		kind, _ := strconv.Atoi(string(t.Platform))
+		if (kind != constant.ChannelTypeSora && kind != constant.ChannelTypeOpenAI) || !t.HasNativeVideoMetadata() {
+			return t.Data
+		}
+	}
+	data, _ := t.PublicVideoData()
+	return data
+}
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
 // 旧数据没有 UpstreamTaskID 时，TaskID 本身就是上游 ID
@@ -184,6 +258,9 @@ type SyncTaskQueryParams struct {
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
+	if relayInfo != nil && relayInfo.TaskRelayInfo != nil {
+		privateData.PublicParentTaskID = relayInfo.PublicParentTaskID
+	}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
 		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
@@ -320,6 +397,7 @@ func getTimedOutUnfinishedTasks(cutoffUnix int64, limit int, platforms []constan
 	query := DB.Where("progress != ?", "100%").
 		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
 		Where("NOT EXISTS (?)", DB.Model(&TaskAccounting{}).Select("1").Where("task_row_id = tasks.id AND decision_id <> ?", "")).
+		Where("platform NOT IN ?", []constant.TaskPlatform{constant.TaskPlatformCangyuanVideo, constant.TaskPlatformCangyuanAudio}).
 		Where("submit_time < ?", cutoffUnix)
 	if len(platforms) > 0 {
 		query = query.Where("platform IN ?", platforms)
@@ -345,6 +423,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 		Where("status != ?", TaskStatusSuccess).
 		Where("NOT EXISTS (?)", DB.Model(&TaskAccounting{}).Select("1").Where("task_row_id = tasks.id AND decision_id <> ?", "")).
 		Where("platform <> ?", constant.TaskPlatformMidjourney).
+		Where("platform NOT IN ?", []constant.TaskPlatform{constant.TaskPlatformCangyuanVideo, constant.TaskPlatformCangyuanAudio}).
 		Where("platform NOT IN ? OR channel_id > 0", constant.ImageTaskPlatforms()).
 		Limit(limit).
 		Order("id").
@@ -372,7 +451,7 @@ func GetByOnlyTaskId(taskId string) (*Task, bool, error) {
 	}
 	var task *Task
 	var err error
-	err = DB.Where("task_id = ?", taskId).First(&task).Error
+	err = DB.Where("task_id = ?", taskId).Where("platform IS NULL OR platform <> ?", constant.TaskPlatformCangyuanAudio).First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
 		return nil, false, err
@@ -387,6 +466,7 @@ func GetByTaskId(userId int, taskId string) (*Task, bool, error) {
 	var task *Task
 	var err error
 	err = DB.Where("user_id = ? and task_id = ?", userId, taskId).
+		Where("platform IS NULL OR platform <> ?", constant.TaskPlatformCangyuanAudio).
 		First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
@@ -402,6 +482,7 @@ func GetByTaskIds(userId int, taskIds []any) ([]*Task, error) {
 	var task []*Task
 	var err error
 	err = DB.Where("user_id = ? and task_id in (?)", userId, taskIds).
+		Where("platform IS NULL OR platform <> ?", constant.TaskPlatformCangyuanAudio).
 		Find(&task).Error
 	if err != nil {
 		return nil, err
@@ -599,6 +680,7 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 	openAIVideo := dto.NewOpenAIVideo()
 	openAIVideo.ID = t.TaskID
+	openAIVideo.RemixedFromVideoID = t.PrivateData.PublicParentTaskID
 	openAIVideo.Status = t.Status.ToVideoStatus()
 	openAIVideo.Model = t.Properties.OriginModelName
 	openAIVideo.SetProgressStr(t.Progress)

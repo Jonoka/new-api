@@ -23,7 +23,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
-	"github.com/tidwall/sjson"
 )
 
 // ============================
@@ -189,7 +188,7 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 	requestPath = strings.Split(requestPath, "?")[0]
 
 	if info.Action == constant.TaskActionRemix {
-		return fmt.Sprintf("%s/v1/videos/%s/remix", base, info.OriginTaskID), nil
+		return fmt.Sprintf("%s/v1/videos/%s/remix", base, url.PathEscape(info.OriginTaskID)), nil
 	}
 	if strings.HasPrefix(requestPath, "/v1/video/generations") {
 		return base + "/v1/video/generations", nil
@@ -303,6 +302,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	// Parse Sora response
 	var dResp responseTask
 	if err := common.Unmarshal(responseBody, &dResp); err != nil {
+		taskData = responseBody
 		taskErr = service.TaskErrorWrapper(errors.Wrapf(err, "body: %s", responseBody), "unmarshal_response_body_failed", http.StatusInternalServerError)
 		return
 	}
@@ -319,6 +319,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	// 使用公开 task_xxxx ID 返回给客户端
 	dResp.ID = info.PublicTaskID
 	dResp.TaskID = info.PublicTaskID
+	dResp.RemixedFromVideoID = info.PublicParentTaskID
 	c.JSON(http.StatusOK, dResp)
 	return upstreamID, responseBody, nil
 }
@@ -373,17 +374,12 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		Code: 0,
 	}
 
-	switch resTask.Status {
-	case "queued", "pending":
-		taskResult.Status = model.TaskStatusQueued
-	case "processing", "in_progress", "running":
-		taskResult.Status = model.TaskStatusInProgress
-	case "completed", "succeeded", "success":
-		taskResult.Status = model.TaskStatusSuccess
+	taskResult.Status = taskcommon.SoraStatus(resTask.Status)
+	switch taskResult.Status {
+	case model.TaskStatusSuccess:
 		taskResult.Progress = "100%"
 		// Url intentionally left empty — the caller constructs the proxy URL using the public task ID
-	case "failed", "cancelled":
-		taskResult.Status = model.TaskStatusFailure
+	case model.TaskStatusFailure:
 		if resTask.Error != nil {
 			taskResult.Reason = resTask.Error.Message
 		} else {
@@ -399,10 +395,5 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 }
 
 func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
-	data := task.Data
-	var err error
-	if data, err = sjson.SetBytes(data, "id", task.TaskID); err != nil {
-		return nil, errors.Wrap(err, "set id failed")
-	}
-	return data, nil
+	return task.PublicVideoData()
 }

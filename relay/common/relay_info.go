@@ -923,8 +923,12 @@ func (info *RelayInfo) HasSendResponse() bool {
 }
 
 type TaskRelayInfo struct {
-	Action       string
-	OriginTaskID string
+	// Base price before adapter-specific dimensions and multipliers.
+	BaseTaskPrice *types.PriceData
+	Action        string
+	OriginTaskID  string
+	// PublicParentTaskID is the authorized local parent. OriginTaskID is sent upstream.
+	PublicParentTaskID string
 	// PublicTaskID 是提交时预生成的 task_xxxx 格式公开 ID，
 	// 供 DoResponse 在返回给客户端时使用（避免暴露上游真实 ID）。
 	PublicTaskID string
@@ -935,6 +939,8 @@ type TaskRelayInfo struct {
 	// a specific channel (e.g., remix on origin task's channel). Stored as any
 	// to avoid an import cycle with model; callers type-assert to *model.Channel.
 	LockedChannel any
+	// A native remix must stay on the original credential even on retries.
+	LockedKeyIndex *int
 }
 
 type TaskSubmitReq struct {

@@ -195,15 +195,35 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	return tokens, total, nil
 }
 
+// The caller holds the token row lock. Restore only a still-valid exhausted
+// credential in the same transaction as the credit, before cache invalidation.
+func tokenQuotaUpdates(tx *gorm.DB, token *Token, remain, used int) map[string]any {
+	updates := map[string]any{"remain_quota": remain, "used_quota": used}
+	if remain > token.RemainQuota && remain > 0 && token.Status == common.TokenStatusExhausted && !token.DeletedAt.Valid &&
+		(token.ExpiredTime == -1 || token.ExpiredTime >= getDBTimestampTx(tx)) {
+		updates["status"] = common.TokenStatusEnabled
+	}
+	return updates
+}
+
 func ValidateUserToken(key string) (token *Token, err error) {
+	return validateUserToken(key, false)
+}
+
+// ValidateVideoLookupToken authenticates existing order lookups only.
+// The caller must stop exhausted tokens before distribution or admission.
+func ValidateVideoLookupToken(key string) (*Token, error) {
+	return validateUserToken(key, true)
+}
+
+func validateUserToken(key string, lookup bool) (token *Token, err error) {
 	if key == "" {
 		return nil, ErrTokenNotProvided
 	}
-	token, err = GetTokenByKey(key, false)
+	token, err = GetTokenByKey(key, lookup)
 	if err == nil {
-		if token.Status == common.TokenStatusExhausted ||
-			token.Status == common.TokenStatusExpired ||
-			token.Status != common.TokenStatusEnabled {
+		exhausted := !token.UnlimitedQuota && token.RemainQuota <= 0
+		if token.Status != common.TokenStatusEnabled && !(lookup && exhausted && token.Status == common.TokenStatusExhausted) {
 			return token, ErrTokenInvalid
 		}
 		if token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp() {
@@ -216,10 +236,11 @@ func ValidateUserToken(key string) (token *Token, err error) {
 			}
 			return token, ErrTokenInvalid
 		}
-		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
+		if exhausted && !lookup {
 			if !common.RedisEnabled {
-				token.Status = common.TokenStatusExhausted
-				err := token.SelectUpdate()
+				// A concurrent refund or disable must win over this stale read.
+				err := DB.Model(&Token{}).Where("id = ? AND status = ? AND remain_quota <= 0 AND unlimited_quota = ?",
+					token.Id, common.TokenStatusEnabled, false).Update("status", common.TokenStatusExhausted).Error
 				if err != nil {
 					common.SysLog("failed to update token status" + err.Error())
 				}

@@ -335,6 +335,10 @@ func WssAuth(c *gin.Context) {
 // TokenOrUserAuth allows either session-based user auth or API token auth.
 // Used for endpoints that need to be accessible from both the dashboard and API clients.
 func TokenOrUserAuth() func(c *gin.Context) {
+	return TokenOrUserAuthWithVideoLookup(nil)
+}
+
+func TokenOrUserAuthWithVideoLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// Try session auth first (dashboard users)
 		session := sessions.Default(c)
@@ -354,7 +358,7 @@ func TokenOrUserAuth() func(c *gin.Context) {
 			}
 		}
 		// Fall back to token auth (API clients)
-		TokenAuth()(c)
+		TokenAuthWithVideoLookup(lookup)(c)
 	}
 }
 
@@ -425,6 +429,20 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 }
 
 func TokenAuth() func(c *gin.Context) {
+	return TokenAuthWithVideoLookup(nil)
+}
+
+// Exhausted credentials may only retrieve an existing video. Never call the
+// rest of the chain on a lookup miss without a valid spending credential.
+func TokenAuthWithVideoLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
+	return tokenAuthWithLookup(lookup, false)
+}
+
+func TokenAuthWithAudioLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
+	return tokenAuthWithLookup(lookup, true)
+}
+
+func tokenAuthWithLookup(lookup gin.HandlerFunc, audio bool) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		if c.Request.Header.Get("Sec-WebSocket-Protocol") != "" {
@@ -480,7 +498,19 @@ func TokenAuth() func(c *gin.Context) {
 			parts = strings.Split(key, "-")
 			key = parts[0]
 		}
-		token, err := model.ValidateUserToken(key)
+		validate := model.ValidateUserToken
+		videoLookup := lookup != nil && ((c.Request.Method == http.MethodGet && (c.FullPath() == "/v1/videos/:task_id" || c.FullPath() == "/v1/video/generations/:task_id" || c.FullPath() == "/v1/videos/:task_id/content")) ||
+			(c.Request.Method == http.MethodPost && c.GetHeader("Idempotency-Key") != "" &&
+				(c.FullPath() == "/v1/videos" || c.FullPath() == "/v1/video/generations" || c.FullPath() == "/v1/videos/:video_id/remix")))
+		if audio {
+			videoLookup = lookup != nil && ((c.Request.Method == http.MethodGet && c.FullPath() == "/v1/audio/tasks/:task_id") ||
+				(c.Request.Method == http.MethodPost && c.GetHeader("Idempotency-Key") != "" &&
+					(c.FullPath() == "/v1/audio/speech" || c.FullPath() == "/v1/audio/transcriptions")))
+		}
+		if videoLookup {
+			validate = model.ValidateVideoLookupToken
+		}
+		token, err := validate(key)
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {
@@ -591,6 +621,19 @@ func TokenAuth() func(c *gin.Context) {
 		err = SetupContextForToken(c, token, parts...)
 		if err != nil {
 			return
+		}
+		if videoLookup {
+			exhausted := !token.UnlimitedQuota && token.RemainQuota <= 0
+			if exhausted || c.Request.Method == http.MethodPost {
+				lookup(c)
+				if c.IsAborted() {
+					return
+				}
+			}
+			if exhausted {
+				abortWithOpenAiMessage(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+				return
+			}
 		}
 		c.Next()
 	}
