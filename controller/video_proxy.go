@@ -55,6 +55,11 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
+	if task.Platform == constant.TaskPlatformCangyuanVideo {
+		videoProxyError(c, http.StatusBadRequest, "invalid_request_error", "Use video_url from the video status response")
+		return
+	}
+
 	channel, err := model.CacheGetChannel(task.ChannelId)
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to get channel for task %s: %s", taskID, err.Error()))

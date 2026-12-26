@@ -39,6 +39,7 @@ const (
 )
 
 type ChannelOtherSettings struct {
+	CangyuanVideoEnabled                  bool           `json:"cangyuan_video_enabled,omitempty"`
 	ImageAsyncMode                        ImageAsyncMode `json:"image_async_mode,omitempty"`
 	ImageTasksEndpoint                    string         `json:"image_tasks_endpoint,omitempty"`
 	GeminiImageParamCompatEnabled         bool           `json:"gemini_image_param_compat_enabled,omitempty"`

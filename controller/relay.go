@@ -959,6 +959,10 @@ func RelayTaskFetch(c *gin.Context) {
 		})
 		return
 	}
+	// Path2RelayMode cannot distinguish the video POST from the GET by prefix.
+	if c.Request.Method == http.MethodGet && strings.HasPrefix(c.Request.URL.Path, "/v1/videos/") {
+		relayInfo.RelayMode = relayconstant.RelayModeVideoFetchByID
+	}
 	if taskErr := relay.RelayTaskFetch(c, relayInfo.RelayMode); taskErr != nil {
 		respondTaskError(c, taskErr)
 	}
@@ -1071,6 +1075,20 @@ func RelayTask(c *gin.Context) {
 		c.Request.Body = io.NopCloser(bodyStorage)
 		relayInfo.ResetAttemptState(time.Now())
 		service.BeginChannelMetricAttempt(c, relayInfo, channel.Id, channel.Name, channel.Type)
+
+		settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+		if channel.Type == constant.ChannelTypeSora && settings.CangyuanVideoEnabled {
+			var video *model.Task
+			video, taskErr = submitCangyuanVideo(c, relayInfo, bodyStorage)
+			metricErr = taskErrorToChannelMetricError(taskErr)
+			service.FinishChannelMetricAttempt(c, relayInfo, metricErr, false, "")
+			if taskErr != nil {
+				respondTaskError(c, taskErr)
+				return
+			}
+			c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(video))
+			return
+		}
 
 		result, taskErr = relay.RelayTaskSubmit(c, relayInfo)
 		if taskErr == nil {

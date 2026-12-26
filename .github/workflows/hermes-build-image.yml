@@ -113,6 +113,9 @@ jobs:
       - name: Check mapped GPT-6, Codex tools and native Gemini routes
         run: go test ./relay ./router ./relay/channel/openai ./relay/channel/codex ./service/openaicompat -run 'GPT6|CustomTool|CountTokens' -count=1 -v
 
+      - name: Check video validation, durable admission and polling
+        run: go test ./relay/channel/task/sora ./controller -run Cangyuan -count=1 -v
+
       - name: Check B accounting before frontend builds
         env:
           NEW_API_TEST_REDIS_ADDR: 127.0.0.1:6379
@@ -165,8 +168,8 @@ jobs:
           NEW_API_TEST_POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/newapi_test_ci?sslmode=disable
           NEW_API_TEST_MYSQL_DSN: root:mysql_ci_only@tcp(127.0.0.1:3306)/newapi_test_ci?charset=utf8mb4&parseTime=True&loc=Local
         run: >-
-          go test -race ./router ./service/openaicompat ./relay/channel/codex ./dto ./common ./relay/common ./relay/channel ./relay/channel/openai ./model ./service ./controller ./middleware ./relay ./relay/helper
-          -run 'GPT6|CustomTool|CountTokens|Wallet|Midjourney|Realtime|QuotaCache|Balance|Alpha|Replay|MemoryStorage|DiskStorage|Outbound|BodyFactory|BodyMetadata|ResetUpstream|Test(RelayResponseHeaderTimeout|RelayTransportsApplyResponseHeaderTimeout|ResponseHeaderTimeout|RelayRequestParseError|RelayRejectsMalformedRequest|RelayRejectsNonObjectRequest|RelayPreservesRequestBodyTooLarge|UserCriticalRateLimit|FormatUserLogsUsesStrictProjection|ProjectUserLogOther|UserAndTokenReadsProject|SumUsedQuotaKeepsHistorical|SanitizeDBError|SanitizedGormWriter|GormLoggerRedacts|ReconcileGroupReservation|BillingSession|ModelPriceHelper|RelayTaskSubmit|FinalGroup|TaskAccounting|TaskSubmission|AsyncTask|TaskBilling|CanvasImageTask|ImageTask|UserCacheGeneration)'
+          go test -race ./relay/channel/task/sora ./router ./service/openaicompat ./relay/channel/codex ./dto ./common ./relay/common ./relay/channel ./relay/channel/openai ./model ./service ./controller ./middleware ./relay ./relay/helper
+          -run 'Cangyuan|GPT6|CustomTool|CountTokens|Wallet|Midjourney|Realtime|QuotaCache|Balance|Alpha|Replay|MemoryStorage|DiskStorage|Outbound|BodyFactory|BodyMetadata|ResetUpstream|Test(RelayResponseHeaderTimeout|RelayTransportsApplyResponseHeaderTimeout|ResponseHeaderTimeout|RelayRequestParseError|RelayRejectsMalformedRequest|RelayRejectsNonObjectRequest|RelayPreservesRequestBodyTooLarge|UserCriticalRateLimit|FormatUserLogsUsesStrictProjection|ProjectUserLogOther|UserAndTokenReadsProject|SumUsedQuotaKeepsHistorical|SanitizeDBError|SanitizedGormWriter|GormLoggerRedacts|ReconcileGroupReservation|BillingSession|ModelPriceHelper|RelayTaskSubmit|FinalGroup|TaskAccounting|TaskSubmission|AsyncTask|TaskBilling|CanvasImageTask|ImageTask|UserCacheGeneration)'
           -count=1
 
       - name: Require committed Go formatting before publishing
@@ -229,8 +232,8 @@ jobs:
         env:
           CANDIDATE_IMAGE: ghcr.io/${{ github.repository }}@${{ steps.image.outputs.digest }}
           EXPECTED_REVISION: ${{ github.sha }}
-          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:ec16655c54d475ba7207011493940f7627be22296b916a4cdf29f672d0239330
-          PRODUCTION_REVISION: a6a2553df39859496f476fdffa0196f6efb31154
+          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:0fe8e136c7aaf0f89596f39091d7dc2505b0a043aea3693d301c85ada842aae0
+          PRODUCTION_REVISION: beb6cdc35ce74c162f01ba36eeb2783c19f5fba3
           TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: bash scripts/ci/batch-a-smoke.sh
 
@@ -272,8 +275,8 @@ jobs:
           CANDIDATE_IMAGE: ghcr.io/${{ github.repository }}@${{ steps.image.outputs.digest }}
           PREVIOUS_IMAGE: ghcr.io/jonoka/new-api@sha256:7fb3ebb45298b502c4c3c232bb632346f01410ce7ad9a6b46452b4c4384693ec
           PREVIOUS_REVISION: 9b4c4bf6d3de412fb17a8ff40b77be78ccea71d2
-          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:ec16655c54d475ba7207011493940f7627be22296b916a4cdf29f672d0239330
-          PRODUCTION_REVISION: a6a2553df39859496f476fdffa0196f6efb31154
+          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:0fe8e136c7aaf0f89596f39091d7dc2505b0a043aea3693d301c85ada842aae0
+          PRODUCTION_REVISION: beb6cdc35ce74c162f01ba36eeb2783c19f5fba3
           TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           TEST_REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: bash scripts/ci/batch-d-smoke.sh

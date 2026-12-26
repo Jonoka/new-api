@@ -23,13 +23,55 @@ const waitFor = async (check, description, timeout = 90000) => {
   do { if (await check()) return; await sleep(1000); } while (Date.now() < until);
   throw new Error(`Timed out: ${description}`);
 };
+let videoPosts = 0;
+let restarted = false;
+const videoRequest = async (port, id = '') => {
+  const response = await fetch(`http://127.0.0.1:${port}/v1/videos${id ? '/' + id : ''}`, {
+    method: id ? 'GET' : 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer sk-dwalletvideo',
+      'Idempotency-Key': 'video-fixture',
+    },
+    body: id ? undefined : JSON.stringify({ model: 'd-wallet-video', prompt: 'light', duration: 15 }),
+    signal: AbortSignal.timeout(30000),
+  });
+  assert.equal(response.status, 200, 'video entry failed');
+  const receipt = await response.json();
+  assert.equal(receipt.model, 'd-wallet-video');
+  assert.equal(receipt.id, receipt.task_id);
+  assert.match(receipt.id, /^task_/);
+  assert.ok(!JSON.stringify(receipt).includes('fixture-provider-id'));
+  return receipt;
+};
 const gateway = http.createServer(async (req, res) => {
   try {
+    assert.equal(req.headers.authorization, 'Bearer d-ci-gateway');
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    if (req.url === '/v1/videos/fixture-provider-id') {
+      assert.equal(req.method, 'GET');
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({
+        id: 'fixture-provider-id',
+        status: restarted ? 'completed' : 'in_progress',
+        video_url: 'https://cdn.example/result.mp4',
+        usage: { total_tokens: 101 },
+      }));
+      return;
+    }
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (req.url === '/v1/videos') {
+      videoPosts++;
+      assert.equal(req.method, 'POST');
+      assert.equal(body.model, 'dreamina-seedance-2.0-fast@ID70376');
+      assert.equal(body.duration, 15);
+      assert.equal(query('SELECT count(*) FROM media_dispatches'), '1');
+      res.writeHead(504, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ task_id: 'fixture-provider-id' }));
+      return;
+    }
     assert.equal(req.url, '/v1/chat/completions');
-    assert.equal(req.headers.authorization, 'Bearer d-ci-gateway');
     const name = body.model.replace(/^d-wallet-/, '');
     assert.ok(['wallet', 'token', 'trust', 'stale', 'refund', 'restart'].includes(name));
     calls.set(name, (calls.get(name) ?? 0) + 1);
@@ -88,6 +130,10 @@ try {
     assert.deepEqual(state(name), expectedState);
     console.log(`Two-process ${name}: ${expected} successes, ${calls.get(name) ?? 0} upstream calls; balances verified.`);
   }
+  const [video, duplicate] = await Promise.all([videoRequest(38001), videoRequest(38002)]);
+  assert.equal(video.id, duplicate.id);
+  assert.equal(videoPosts, 1);
+  assert.equal(query("SELECT count(*) FROM media_dispatches WHERE provider_id='fixture-provider-id'"), '1');
   const abandoned = [request('restart', 0, 90000), request('restart', 1, 90000)].map((p) => p.catch(() => ({ status: 0 })));
   await waitFor(() => calls.get('restart') === 2, 'two reserved requests reached upstream', 30000);
   assert.equal(state('restart').wallet, 8000);
@@ -95,11 +141,21 @@ try {
   execFileSync('docker', ['kill', 'newapi-batch-d-a', 'newapi-batch-d-b']);
   await Promise.all(abandoned);
   for (const response of pending) response.destroy();
+  restarted = true;
   execFileSync('docker', ['start', 'newapi-batch-d-a']);
   await waitFor(() => ready(38001), 'candidate restart');
   await waitFor(() => state('restart').wallet === 12000 && state('restart').remain === 12000, 'expired ordinary reservation recovery');
   assert.deepEqual(state('restart'), { wallet: 12000, remain: 12000, tokenUsed: 0, used: 0, channelUsed: 0, requests: 0 });
   assert.equal(calls.get('restart'), 2, 'recovery must never contact upstream');
+  await waitFor(async () => (await videoRequest(38001, video.id)).status === 'completed', 'video recovery');
+  const replay = await videoRequest(38001);
+  assert.equal(replay.id, video.id);
+  assert.equal(replay.status, 'completed');
+  assert.equal(replay.video_url, 'https://cdn.example/result.mp4');
+  assert.equal(replay.usage.total_tokens, 101);
+  assert.equal(videoPosts, 1);
+  assert.deepEqual(state('video'), { wallet: 10000, remain: 10000, tokenUsed: 2000, used: 2000, channelUsed: 2000, requests: 1 });
+  console.log('One video POST across two replicas and restart, with one settled charge.');
   await waitFor(() => query("SELECT count(*) FROM task_submissions WHERE model_name LIKE 'd-wallet-%' AND (state IN ('active','settlement_pending') OR cache_pending)") === '0', 'D journals and cache markers drain');
   assert.deepEqual(failures, []);
   console.log('Ordinary reservations recovered after two process exits without duplicate refund or provider retry.');

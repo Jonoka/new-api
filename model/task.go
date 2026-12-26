@@ -45,6 +45,7 @@ const (
 )
 
 type Task struct {
+	Dispatch   *MediaDispatch        `json:"-" gorm:"-"`
 	ID         int64                 `json:"id" gorm:"primary_key;AUTO_INCREMENT"`
 	CreatedAt  int64                 `json:"created_at" gorm:"index"`
 	UpdatedAt  int64                 `json:"updated_at"`
@@ -320,6 +321,7 @@ func getTimedOutUnfinishedTasks(cutoffUnix int64, limit int, platforms []constan
 	query := DB.Where("progress != ?", "100%").
 		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
 		Where("NOT EXISTS (?)", DB.Model(&TaskAccounting{}).Select("1").Where("task_row_id = tasks.id AND decision_id <> ?", "")).
+		Where("platform <> ?", constant.TaskPlatformCangyuanVideo).
 		Where("submit_time < ?", cutoffUnix)
 	if len(platforms) > 0 {
 		query = query.Where("platform IN ?", platforms)
@@ -345,6 +347,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 		Where("status != ?", TaskStatusSuccess).
 		Where("NOT EXISTS (?)", DB.Model(&TaskAccounting{}).Select("1").Where("task_row_id = tasks.id AND decision_id <> ?", "")).
 		Where("platform <> ?", constant.TaskPlatformMidjourney).
+		Where("platform <> ?", constant.TaskPlatformCangyuanVideo).
 		Where("platform NOT IN ? OR channel_id > 0", constant.ImageTaskPlatforms()).
 		Limit(limit).
 		Order("id").

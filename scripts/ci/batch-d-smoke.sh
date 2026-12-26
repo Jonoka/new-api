@@ -38,7 +38,7 @@ start() {
     -e REDIS_CONN_STRING=redis://127.0.0.1:6379/13 \
     -e SESSION_SECRET=d-ci-only-session -e CRYPTO_SECRET=d-ci-crypto-only \
     -e BATCH_UPDATE_ENABLED=true -e BATCH_UPDATE_INTERVAL=1 -e SYNC_FREQUENCY=3600 \
-    -e NO_PROXY=127.0.0.1,127.0.0.2,localhost -e UPDATE_TASK=false \
+    -e NO_PROXY=127.0.0.1,127.0.0.2,localhost -e UPDATE_TASK="${5:-false}" \
     "$3" >/dev/null
   wait_ready "$2" "$1"
 }
@@ -47,7 +47,7 @@ docker exec "$TEST_REDIS_CONTAINER" redis-cli -n 13 FLUSHDB >/dev/null
 NEW_API_TEST_COMPATIBILITY_DSN=postgres://postgres:postgres@127.0.0.1:5432/newapi_candidate_smoke?sslmode=disable \
 NEW_API_TEST_REDIS_ADDR=127.0.0.1:6379 \
   go test ./model -run '^TestWalletConcurrencyCompatibilityCacheOutage$' -count=1
-start newapi-batch-d-a 38001 "${CANDIDATE_IMAGE,,}"
+start newapi-batch-d-a 38001 "${CANDIDATE_IMAGE,,}" newapi_candidate_smoke true
 start newapi-batch-d-b 38002 "${CANDIDATE_IMAGE,,}"
 NEW_API_TEST_COMPATIBILITY_DSN=postgres://postgres:postgres@127.0.0.1:5432/newapi_candidate_smoke?sslmode=disable \
 NEW_API_TEST_REDIS_ADDR=127.0.0.1:6379 \
@@ -66,6 +66,7 @@ financial_snapshot() {
     SELECT json_build_array('task',id,status,quota) FROM tasks ORDER BY id;
     SELECT json_build_array('log',id,type,quota) FROM logs ORDER BY id;
     SELECT row_to_json(s) FROM task_submissions s ORDER BY submission_id;
+    SELECT row_to_json(d) FROM media_dispatches d ORDER BY task_row_id;
     SELECT row_to_json(a) FROM task_accountings a ORDER BY task_row_id;
     SELECT row_to_json(e) FROM task_accounting_events e ORDER BY event_id;
     SELECT row_to_json(l) FROM task_accounting_log_receipts l ORDER BY event_id;

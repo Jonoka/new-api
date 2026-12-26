@@ -24,7 +24,7 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 	}{
 		{"wallet", 6000, 60000}, {"token", 60000, 6000}, {"stale", 100, 100},
 		{"trust", 6000000, 6000000}, {"refund", 12000, 12000}, {"restart", 12000, 12000},
-		{"cache", 12000, 12000},
+		{"cache", 12000, 12000}, {"video", 12000, 12000},
 	} {
 		name := "d-wallet-" + fixture.name
 		user := &User{Username: name, Password: "ci-only", Quota: fixture.wallet,
@@ -40,6 +40,11 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 			BaseURL: common.GetPointer("http://127.0.0.2:38080"), Models: name,
 			Group: "default", Weight: common.GetPointer(uint(1)), Priority: common.GetPointer(int64(100)),
 			AutoBan: common.GetPointer(0)}
+		if fixture.name == "video" {
+			channel.Type = constant.ChannelTypeSora
+			channel.SetOtherSettings(dto.ChannelOtherSettings{CangyuanVideoEnabled: true})
+			channel.ModelMapping = common.GetPointer(`{"d-wallet-video":"dreamina-seedance-2.0-fast@ID70376"}`)
+		}
 		require.NoError(t, channel.Insert())
 		prices[name] = 0.004
 	}

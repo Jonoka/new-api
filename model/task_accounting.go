@@ -161,6 +161,16 @@ func PersistAsyncTaskHandoffTx(tx *gorm.DB, req AsyncTaskHandoffRequest) (*TaskA
 		}
 	}
 
+	if task.Platform == constant.TaskPlatformCangyuanVideo {
+		if task.Dispatch == nil || task.Dispatch.KeyHash == "" || task.Dispatch.BodyHash == "" {
+			return nil, errors.New("missing media dispatch identity")
+		}
+		task.Dispatch.TaskRowID = task.ID
+		if err := tx.Create(task.Dispatch).Error; err != nil {
+			return nil, err
+		}
+	}
+
 	initialLog := req.InitialLog
 	initialLog.ChannelID = task.ChannelId
 	initialLog.TokenID = task.PrivateData.TokenId
@@ -450,6 +460,11 @@ func ApplyTaskAccountingDecision(ctx context.Context, taskRowID int64) (*TaskTer
 			return errors.New("task row disappeared during accounting")
 		}
 		now := getDBTimestampTx(tx)
+		if task.Platform == constant.TaskPlatformCangyuanVideo {
+			if err := tx.Model(&MediaDispatch{}).Where("task_row_id = ?", taskRowID).Update("next_poll", 0).Error; err != nil {
+				return err
+			}
+		}
 		accounting.MoneyApplied = true
 		accounting.MoneyAppliedAt = now
 		accounting.CachePending = true
