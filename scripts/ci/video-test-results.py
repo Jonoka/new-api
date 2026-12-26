@@ -15,6 +15,8 @@ required = {
     "TestImageTasksEndpointAccepts202",
     "TestRelayImageTaskSubmitPassesThroughSynchronousResponseWithoutTaskID",
     "TestDoTaskApiRequestPreservesNativeBodyFactory",
+    "TestAsyncTaskCangyuanRemixUnverifiedParent",
+    "TestCanvasImageTaskSubmitPreservesMultipartEdit",
 }
 for suite, cases in {
     "TestTaskAccountingMediaDispatchCrossDatabase": ["sqlite", "mysql", "postgres"],
@@ -26,6 +28,13 @@ for suite, cases in {
     "TestAsyncTaskCangyuanMixedRoute": ["receipt", "disconnect", "redirect", "refused", "cross-group", "direct"],
     "TestAsyncTaskCangyuanNativeRemix": [
         "legacy-auto", "keyed-multi", "unkeyed-202", "unkeyed-504", "redirect", "revoked", "dedicated", "rotated",
+        "openai-200-parent-echo", "refused-parent-echo",
+    ],
+    "TestAsyncTaskCangyuanRemixRejectsNonVideoParent": [
+        "generation-wallet", "generation-subscription", "edit", "image-action", "image-protocol", "canvas-client", "other-path",
+    ],
+    "TestCanvasImageTaskSubmitPreservesRequestAction": [
+        "edit_path", "generation_path", "generic_default", "explicit_edit", "full_edit_action", "explicit_generation", "explicit_edit_overrides_path",
     ],
     "TestAsyncTaskCangyuanTokenRelease": ["refusal", "expired-lease", "disabled", "expired-token", "deleted"],
     "TestAsyncTaskCangyuanDispatchFence": ["native-resume", "dedicated-resume", "live"],

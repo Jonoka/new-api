@@ -57,7 +57,12 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 			parent := Task{UserId: user.Id, ChannelId: channel.Id, TaskID: "task_remix_parent", Group: "default",
 				Platform: constant.TaskPlatform(fmt.Sprint(channel.Type)), Status: TaskStatusSuccess, Progress: "100%",
 				Properties: Properties{OriginModelName: name}, PrivateData: TaskPrivateData{TokenId: token.Id, UpstreamTaskID: "remote-parent"}}
+			parent.SetData(map[string]string{"id": "remote-parent", "model": name, "status": "completed"})
 			require.NoError(t, db.Create(&parent).Error)
+			image := Task{UserId: user.Id, ChannelId: channel.Id, TaskID: "task_remix_image", Group: parent.Group,
+				Platform: parent.Platform, Status: TaskStatusSuccess, Progress: "100%", Action: constant.TaskActionTextGenerate,
+				Properties: parent.Properties, PrivateData: TaskPrivateData{TokenId: token.Id, UpstreamTaskID: "remote-image", RequestPath: "/v1/images/generations"}}
+			require.NoError(t, db.Create(&image).Error)
 		}
 		if fixture.name == "mixed" {
 			backup := &Channel{Name: "mixed-backup", Type: constant.ChannelTypeSora, Key: channel.Key,

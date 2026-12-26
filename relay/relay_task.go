@@ -106,6 +106,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 			return service.TaskErrorWrapperLocal(err, "video_origin_unavailable", http.StatusForbidden)
 		}
 		info.OriginTaskID, info.LockedKeyIndex = providerID, &keyIndex
+		info.PublicParentTaskID = originTask.TaskID
 		info.UsingGroup = originTask.Group
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, info.UsingGroup)
 		common.SetContextKey(c, constant.ContextKeySelectedChannelGroup, info.UsingGroup)
@@ -324,6 +325,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			id, refused := service.VideoAcknowledgement(responseBody, resp.StatusCode)
 			if readErr != nil || !refused {
 				return pending(id), nil
+			}
+			if info.PublicParentTaskID != "" {
+				return nil, service.TaskErrorWrapper(errors.New("video remix refused"), "fail_to_fetch_task", resp.StatusCode)
 			}
 		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
@@ -811,6 +815,6 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		Progress:   task.Progress,
 		Properties: task.Properties,
 		Username:   task.Username,
-		Data:       task.Data,
+		Data:       task.PublicData(),
 	}
 }

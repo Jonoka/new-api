@@ -121,7 +121,7 @@ jobs:
         run: |
           set -eo pipefail
           go test -json ./relay/channel/task/sora ./controller ./model ./service ./relay ./relay/channel \
-            -run 'Cangyuan|^Test(TaskAccountingMediaDispatchCrossDatabase|AsyncTaskImageTasksEndpointPublishesOnlyAfterDurableHandoff|ImageTasksEndpointAccepts202|RelayImageTaskSubmitPassesThroughSynchronousResponseWithoutTaskID|DoTaskApiRequestPreservesNativeBodyFactory)$' \
+            -run 'Cangyuan|^Test(TaskAccountingMediaDispatchCrossDatabase|AsyncTaskImageTasksEndpointPublishesOnlyAfterDurableHandoff|ImageTasksEndpointAccepts202|RelayImageTaskSubmitPassesThroughSynchronousResponseWithoutTaskID|DoTaskApiRequestPreservesNativeBodyFactory|CanvasImageTaskSubmitPreservesRequestAction|CanvasImageTaskSubmitPreservesMultipartEdit)$' \
             -count=1 | python3 scripts/ci/video-test-results.py
 
       - name: Check B accounting before frontend builds

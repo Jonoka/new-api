@@ -260,7 +260,7 @@ func ConfirmVideoOutcome(rowID int64, localID, providerID, resultURL string, fai
 // group. Historical single-key tasks may predate route fingerprints.
 func ResolveNativeRemix(c *gin.Context, task *model.Task, ch *model.Channel, publicModel string) (string, int, error) {
 	denied := errors.New("original video route unavailable")
-	if task.UserId != c.GetInt("id") || task.ChannelId != ch.Id || task.Status != model.TaskStatusSuccess ||
+	if !task.HasNativeVideoMetadata() || task.UserId != c.GetInt("id") || task.ChannelId != ch.Id || task.Status != model.TaskStatusSuccess ||
 		(ch.Type != constant.ChannelTypeSora && ch.Type != constant.ChannelTypeOpenAI) || ch.Status != common.ChannelStatusEnabled {
 		return "", 0, denied
 	}
@@ -352,6 +352,9 @@ func CangyuanVideoResponse(task *model.Task) []byte {
 	out := map[string]any{
 		"id": task.TaskID, "task_id": task.TaskID, "object": "video", "model": task.Properties.OriginModelName,
 		"status": task.Status.ToVideoStatus(), "progress": progress, "created_at": task.SubmitTime,
+	}
+	if parent := task.PrivateData.PublicParentTaskID; parent != "" && task.IsNativeVideoDispatch() {
+		out["remixed_from_video_id"] = parent
 	}
 	if task.Status == model.TaskStatusSuccess {
 		link := task.PrivateData.ResultURL

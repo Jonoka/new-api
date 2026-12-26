@@ -56,7 +56,7 @@ const gateway = http.createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     if (req.url === '/v1/videos/remote-child') {
       assert.equal(req.method, 'GET');
-      res.end(JSON.stringify({ id: 'remote-child', status: 'cancelled' }));
+      res.end(JSON.stringify({ id: 'remote-child', status: 'cancelled', remixed_from_video_id: 'remote-parent' }));
       return;
     }
     if (req.url === '/v1/videos/crash-provider-id') {
@@ -82,7 +82,7 @@ const gateway = http.createServer(async (req, res) => {
       assert.equal(body.model, 'd-wallet-remix');
       assert.equal(++remixPosts, 1);
       res.writeHead(202, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ task_id: 'remote-child' }));
+      res.end(JSON.stringify({ task_id: 'remote-child', remixed_from_video_id: 'remote-parent' }));
       return;
     }
     if (req.url === '/v1/videos') {
@@ -266,25 +266,39 @@ try {
   assert.equal(videoPosts, 1);
   assert.deepEqual(state('video'), { wallet: 10000, remain: 10000, tokenUsed: 2000, used: 2000, channelUsed: 2000, requests: 1 });
   console.log('One video POST across two replicas and restart, with one settled charge.');
-  const remix = async () => {
-    const response = await fetch('http://127.0.0.1:38001/v1/videos/task_remix_parent/remix', {
+  const remix = async (parent = 'task_remix_parent') => {
+    const response = await fetch(`http://127.0.0.1:38001/v1/videos/${parent}/remix`, {
       method: 'POST', signal: AbortSignal.timeout(15000),
       headers: { Authorization: 'Bearer sk-dwalletremix', 'Idempotency-Key': 'remix', 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: 'fixture' }),
     });
+    if (parent === 'task_remix_image') {
+      assert.equal(response.status, 403);
+      assert.equal((await response.json()).code, 'video_origin_unavailable');
+      return;
+    }
     assert.equal(response.status, 200);
     const receipt = await response.json();
     assert.match(receipt.id, /^task_/);
     assert.equal(receipt.id, receipt.task_id);
+    assert.equal(receipt.remixed_from_video_id, parent);
     assert.ok(!JSON.stringify(receipt).includes('remote-'));
     return receipt;
   };
+  const beforeRemix = state('remix');
+  await remix('task_remix_image');
+  assert.deepEqual(state('remix'), beforeRemix);
+  assert.equal(query("SELECT count(*) FROM task_submissions WHERE model_name='d-wallet-remix'"), '0');
   const child = await remix();
+  const parent = await videoRequest(38001, child.remixed_from_video_id, 'remix');
+  assert.equal(parent.id, 'task_remix_parent');
+  assert.ok(!JSON.stringify(parent).includes('remote-'));
   await waitFor(async () => (await videoRequest(38001, child.id, 'remix')).status === 'failed', 'native remix cancellation');
+  assert.equal((await videoRequest(38001, child.id, 'remix')).remixed_from_video_id, parent.id);
   assert.equal((await remix()).id, child.id);
   assert.equal(remixPosts, 1);
   assert.deepEqual(state('remix'), { wallet: 12000, remain: 12000, tokenUsed: 0, used: 0, channelUsed: 0, requests: 1 });
-  console.log('Native remix through the registered router: private parent ID, one child, one cancellation refund.');
+  console.log('Registered remix route rejected image before reservation, returned public video parent, refunded one cancellation.');
   await waitFor(() => query("SELECT count(*) FROM task_submissions WHERE model_name LIKE 'd-wallet-%' AND (state IN ('active','settlement_pending') OR cache_pending)") === '0', 'D journals and cache markers drain');
   assert.deepEqual(failures, []);
   console.log('Ordinary reservations recovered after two process exits without duplicate refund or provider retry.');

@@ -5,6 +5,8 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -101,6 +103,8 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
+	PublicParentTaskID string `json:"public_parent_task_id,omitempty"`
+
 	NativeRouteHash string                  `json:"native_route_hash,omitempty"`
 	PendingVideoLog *TaskAccountingLogFacts `json:"pending_video_log,omitempty"`
 	Key             string                  `json:"key,omitempty"`
@@ -137,6 +141,64 @@ const TaskProtocolSoraVideoPending = "sora_video_pending"
 func (t *Task) IsNativeVideoDispatch() bool {
 	return t.Platform == constant.TaskPlatformCangyuanVideo &&
 		(t.PrivateData.TaskProtocol == TaskProtocolSoraVideoPending || t.PrivateData.TaskProtocol == TaskProtocolOpenAIVideoPending)
+}
+
+// Native video and async images can share a numeric channel platform and the
+// textGenerate action. Older native videos may lack both a path and an action.
+func (t *Task) HasNativeVideoMetadata() bool {
+	if t.PrivateData.ClientPlatform != "" || strings.Contains(t.PrivateData.PollPath, "/images/") ||
+		(t.PrivateData.TaskProtocol != "" && !t.IsNativeVideoDispatch()) {
+		return false
+	}
+	switch t.Action {
+	case "", constant.TaskActionGenerate, constant.TaskActionTextGenerate, constant.TaskActionFirstTailGenerate,
+		constant.TaskActionReferenceGenerate, constant.TaskActionRemix:
+	default:
+		return false
+	}
+	path, _, _ := strings.Cut(t.PrivateData.RequestPath, "?")
+	if path == "" {
+		return true
+	}
+	path = strings.TrimPrefix(path, "/canvas")
+	return path == "/v1/videos" || path == "/v1/video/generations" ||
+		(strings.HasPrefix(path, "/v1/videos/") && strings.HasSuffix(path, "/remix"))
+}
+
+// PublicVideoData projects the original receipt at read time, including old
+// records without a verified local parent. Never trust a provider's parent ID.
+func (t *Task) PublicVideoData() ([]byte, error) {
+	var data map[string]any
+	if len(t.Data) > 0 {
+		if err := common.UnmarshalUseNumber(t.Data, &data); err != nil {
+			return nil, err
+		}
+	}
+	if data == nil {
+		data = make(map[string]any)
+	}
+	for field := range data {
+		if strings.EqualFold(field, "remixed_from_video_id") || strings.EqualFold(field, "id") || strings.EqualFold(field, "task_id") {
+			delete(data, field)
+		}
+	}
+	data["id"], data["task_id"] = t.TaskID, t.TaskID
+	if parent := t.PrivateData.PublicParentTaskID; parent != "" {
+		data["remixed_from_video_id"] = parent
+	}
+	return common.Marshal(data)
+}
+
+// History and generic task endpoints also expose the provider receipt.
+func (t *Task) PublicData() json.RawMessage {
+	if !t.IsNativeVideoDispatch() && t.Action != constant.TaskActionRemix && t.PrivateData.PublicParentTaskID == "" {
+		kind, _ := strconv.Atoi(string(t.Platform))
+		if (kind != constant.ChannelTypeSora && kind != constant.ChannelTypeOpenAI) || !t.HasNativeVideoMetadata() {
+			return t.Data
+		}
+	}
+	data, _ := t.PublicVideoData()
+	return data
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
@@ -194,6 +256,9 @@ type SyncTaskQueryParams struct {
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
+	if relayInfo != nil && relayInfo.TaskRelayInfo != nil {
+		privateData.PublicParentTaskID = relayInfo.PublicParentTaskID
+	}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
 		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
@@ -611,6 +676,7 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 	openAIVideo := dto.NewOpenAIVideo()
 	openAIVideo.ID = t.TaskID
+	openAIVideo.RemixedFromVideoID = t.PrivateData.PublicParentTaskID
 	openAIVideo.Status = t.Status.ToVideoStatus()
 	openAIVideo.Model = t.Properties.OriginModelName
 	openAIVideo.SetProgressStr(t.Progress)
