@@ -65,6 +65,23 @@ func TestTaskAccountingMediaDispatchCrossDatabase(t *testing.T) {
 				ok, err = other.Reschedule(other.NextPoll+60, 0)
 				require.NoError(t, err)
 				require.False(t, ok)
+
+				// Terminal accounting must retire even the winning poller's lease.
+				decision, err := AcceptTaskTerminalDecision(t.Context(), TaskTerminalDecision{
+					TaskRowID: task.ID, ExpectedStatus: TaskStatusQueued, Status: TaskStatusSuccess, Progress: "100%",
+				})
+				require.NoError(t, err)
+				require.True(t, decision.Won)
+				applied, err := ApplyTaskAccountingDecision(t.Context(), task.ID)
+				require.NoError(t, err)
+				require.True(t, applied.Applied)
+				retired, err := FindMediaDispatch(key)
+				require.NoError(t, err)
+				require.NotNil(t, retired)
+				require.Zero(t, retired.NextPoll)
+				ok, err = entry.Reschedule(entry.NextPoll+60, 0)
+				require.NoError(t, err)
+				require.False(t, ok)
 			}
 			require.True(t, found)
 			var count int64
