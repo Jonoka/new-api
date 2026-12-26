@@ -2,6 +2,7 @@
 
 - [沧元视频专渠与对账](cangyuan-video.md)
 - [沧元视频账务编译与轮询回归](../workflows/2026-12/26_video_accounting.md)
+- [沧元旧版 AUDIO 的 Muse 协议](cangyuan-audio.md)
 
 - [GPT-6, Codex custom tools and Gemini routing](../workflows/2026-12/25_relay_compatibility.md)
 
