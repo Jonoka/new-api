@@ -101,6 +101,7 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
+	NativeRouteHash string                  `json:"native_route_hash,omitempty"`
 	PendingVideoLog *TaskAccountingLogFacts `json:"pending_video_log,omitempty"`
 	Key             string                  `json:"key,omitempty"`
 	UpstreamTaskID  string                  `json:"upstream_task_id,omitempty"` // 上游真实 task ID

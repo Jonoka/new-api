@@ -189,7 +189,7 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 	requestPath = strings.Split(requestPath, "?")[0]
 
 	if info.Action == constant.TaskActionRemix {
-		return fmt.Sprintf("%s/v1/videos/%s/remix", base, info.OriginTaskID), nil
+		return fmt.Sprintf("%s/v1/videos/%s/remix", base, url.PathEscape(info.OriginTaskID)), nil
 	}
 	if strings.HasPrefix(requestPath, "/v1/video/generations") {
 		return base + "/v1/video/generations", nil

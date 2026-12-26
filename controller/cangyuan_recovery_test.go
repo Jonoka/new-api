@@ -44,6 +44,11 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceVariantsByJSONString(oldVariants)) })
 			require.NoError(t, ratio_setting.UpdateModelPriceVariantsByJSONString(`{"sd27-seedance-2.0-fast":{"resolution_enabled":true,"rules":[{"resolution":"720x1280","price":0.004}]}}`))
 			user, token := seedAsyncTaskControllerFunding(t, db, 20000)
+			if scenario == "refused" {
+				require.NoError(t, db.Model(token).Update("remain_quota", 2000).Error)
+				require.NoError(t, db.Model(user).Update("group", "fg-same").Error)
+			}
+			tokenKey := token.Key
 			var posts, backups, gets atomic.Int32
 			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && r.URL.Path == "/v1/videos/primary-id" {
@@ -62,6 +67,11 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 					w.Header().Set("Location", "/second-post")
 					w.WriteHeader(http.StatusTemporaryRedirect)
 				case "refused", "cross-group":
+					if scenario == "refused" {
+						if _, err := model.ValidateUserToken(tokenKey); err == nil {
+							t.Error("expected exhaustion while the full variant price was reserved")
+						}
+					}
 					var reserved model.Task
 					if err := db.Where("user_id = ?", user.Id).First(&reserved).Error; err != nil || reserved.Quota != 2000 {
 						t.Error("ordinary primary did not reserve its size variant before POST")
@@ -72,8 +82,11 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 			}))
 			t.Cleanup(primary.Close)
 			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				backups.Add(1)
-				fmt.Fprint(w, `{"task_id":"backup-id"}`)
+				if backups.Add(1) == 1 {
+					fmt.Fprint(w, `{"task_id":"backup-id"}`)
+				} else {
+					fmt.Fprint(w, `{"task_id":"second-backup-id"}`)
+				}
 			}))
 			t.Cleanup(backup.Close)
 			first := seedAsyncTaskControllerChannel(t, db, constant.ChannelTypeSora, "primary", primary.URL, dto.ChannelOtherSettings{})
@@ -126,7 +139,16 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 				require.NoError(t, db.First(user, user.Id).Error)
 				require.NoError(t, db.First(token, token.Id).Error)
 				require.Equal(t, 20000-want, user.Quota)
-				require.Equal(t, 20000-want, token.RemainQuota)
+				if scenario == "refused" {
+					require.Equal(t, 1000, token.RemainQuota)
+					require.Equal(t, common.TokenStatusEnabled, token.Status)
+					_, err := model.ValidateVideoLookupToken(tokenKey)
+					require.NoError(t, err)
+					_, err = model.ValidateUserToken(tokenKey)
+					require.NoError(t, err)
+				} else {
+					require.Equal(t, 20000-want, token.RemainQuota)
+				}
 				require.Equal(t, 1, user.RequestCount)
 				require.NoError(t, model.RecoverTaskAccounting(t.Context(), 100))
 				var logs []model.Log
@@ -135,6 +157,16 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 				require.Equal(t, group, logs[0].Group)
 				require.Equal(t, second.Id, logs[0].ChannelId)
 				require.Equal(t, want, logs[0].Quota)
+				if scenario == "refused" {
+					router := videoEntryRouter()
+					read := videoEntry(router, tokenKey, http.MethodGet, "/v1/videos/"+task.TaskID, "")
+					require.Equal(t, 200, read.Code, read.Body.String())
+					require.Equal(t, task.TaskID, gjson.Get(read.Body.String(), "id").String())
+					require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", first.Id).Update("enabled", false).Error)
+					next := videoEntry(router, tokenKey, http.MethodPost, "/v1/videos", "next")
+					require.Equal(t, 200, next.Code, next.Body.String())
+					require.EqualValues(t, 2, backups.Load())
+				}
 				return
 			}
 			require.Zero(t, backups.Load())

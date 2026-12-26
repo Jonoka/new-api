@@ -68,12 +68,12 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
 	}
 
-	if originTask.Platform == constant.TaskPlatformCangyuanVideo {
+	if originTask.Platform == constant.TaskPlatformCangyuanVideo && !originTask.IsNativeVideoDispatch() {
 		return service.TaskErrorWrapperLocal(errors.New("remix is unsupported"), "invalid_request", http.StatusBadRequest)
 	}
 
 	// 从原始任务推导模型名称
-	if info.OriginModelName == "" {
+	if info.OriginModelName == "" || info.Action == constant.TaskActionRemix {
 		if originTask.Properties.OriginModelName != "" {
 			info.OriginModelName = originTask.Properties.OriginModelName
 		} else if originTask.Properties.UpstreamModelName != "" {
@@ -100,7 +100,17 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		info.ChannelMeta = &relaycommon.ChannelMeta{}
 	}
 
-	if originTask.ChannelId != info.ChannelId {
+	if info.Action == constant.TaskActionRemix && (originTask.IsNativeVideoDispatch() || ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeSora) {
+		providerID, keyIndex, err := service.ResolveNativeRemix(c, originTask, ch, info.OriginModelName)
+		if err != nil {
+			return service.TaskErrorWrapperLocal(err, "video_origin_unavailable", http.StatusForbidden)
+		}
+		info.OriginTaskID, info.LockedKeyIndex = providerID, &keyIndex
+		info.UsingGroup = originTask.Group
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, info.UsingGroup)
+		common.SetContextKey(c, constant.ContextKeySelectedChannelGroup, info.UsingGroup)
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, info.UsingGroup)
+	} else if originTask.ChannelId != info.ChannelId {
 		key, _, newAPIError := ch.GetNextEnabledKey()
 		if newAPIError != nil {
 			return service.TaskErrorWrapper(newAPIError, "channel_no_available_key", newAPIError.StatusCode)
@@ -271,6 +281,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if err != nil {
 			return nil, service.TaskErrorWrapperLocal(errors.New("video ownership conflict"), "video_claim_failed", http.StatusConflict)
 		}
+		original := c.Request
+		ctx, cancel := service.VideoDispatchContext(original.Context(), staged, info)
+		defer cancel()
+		c.Request = original.WithContext(ctx)
+		defer func() { c.Request = original }()
 	}
 	pending := func(id string) *TaskSubmitResult {
 		return &TaskSubmitResult{Platform: constant.TaskPlatformCangyuanVideo, PublicTaskID: info.PublicTaskID,

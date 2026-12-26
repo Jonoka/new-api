@@ -55,6 +55,7 @@ func TestAsyncTaskCangyuanRedirectAliases(t *testing.T) {
 			ch := seedAsyncTaskControllerChannel(t, db, constant.ChannelTypeSora, "ordinary", provider.URL, dto.ChannelOtherSettings{})
 			c, rec := videoRequestContext(t, user, token, ch, path, "")
 			if action == "remix" {
+				require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", ch.Id).Update("model", sora.CangyuanLegacy).Error)
 				require.NoError(t, db.Create(&model.Task{UserId: user.Id, ChannelId: ch.Id, TaskID: "original", Status: model.TaskStatusSuccess, Properties: model.Properties{OriginModelName: sora.CangyuanLegacy}}).Error)
 				c.Params = gin.Params{{Key: "video_id", Value: "original"}}
 			}

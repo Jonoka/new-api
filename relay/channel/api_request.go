@@ -751,6 +751,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 	callIndex := service.BeginChannelMetricUpstreamCall(c)
+	if IsNativeVideoSubmit(info) && info.TaskSubmissionTaskRowID > 0 {
+		if err := service.CheckVideoDispatch(req.Context()); err != nil {
+			service.CompleteChannelMetricUpstreamHeader(c, callIndex, 0, err)
+			return nil, ErrVideoDeliveryUnknown
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		statusCode := 0

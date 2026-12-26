@@ -180,6 +180,7 @@ func PersistAsyncTaskHandoffTx(tx *gorm.DB, req AsyncTaskHandoffRequest) (*TaskA
 			}
 		default:
 			task.Dispatch.TaskRowID = task.ID
+			task.Dispatch.CreatedAt = now
 			if err := tx.Create(task.Dispatch).Error; err != nil {
 				return nil, err
 			}
@@ -610,12 +611,7 @@ func applyTaskTokenDeltaTx(tx *gorm.DB, tokenID, delta int) error {
 	if used < 0 {
 		return errors.New("task accounting would make token used quota negative")
 	}
-	updates := map[string]any{"remain_quota": remain, "used_quota": used}
-	if delta < 0 && remain > 0 && token.Status == common.TokenStatusExhausted && !token.DeletedAt.Valid &&
-		(token.ExpiredTime == -1 || token.ExpiredTime >= getDBTimestampTx(tx)) {
-		updates["status"] = common.TokenStatusEnabled
-	}
-	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(updates).Error
+	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(tokenQuotaUpdates(tx, &token, remain, used)).Error
 }
 
 func ReconcileTaskAccountingCache(ctx context.Context, taskRowID int64) error {

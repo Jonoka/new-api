@@ -195,6 +195,17 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	return tokens, total, nil
 }
 
+// The caller holds the token row lock. Restore only a still-valid exhausted
+// credential in the same transaction as the credit, before cache invalidation.
+func tokenQuotaUpdates(tx *gorm.DB, token *Token, remain, used int) map[string]any {
+	updates := map[string]any{"remain_quota": remain, "used_quota": used}
+	if remain > token.RemainQuota && remain > 0 && token.Status == common.TokenStatusExhausted && !token.DeletedAt.Valid &&
+		(token.ExpiredTime == -1 || token.ExpiredTime >= getDBTimestampTx(tx)) {
+		updates["status"] = common.TokenStatusEnabled
+	}
+	return updates
+}
+
 func ValidateUserToken(key string) (token *Token, err error) {
 	return validateUserToken(key, false)
 }

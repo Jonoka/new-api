@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -10,6 +12,28 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
+
+type videoDispatchKey struct{}
+
+type videoDispatchOwner struct {
+	task                *model.Task
+	submissionID, lease string
+}
+
+// The deadline is fixed at claim time, never restarted after a process pause.
+func VideoDispatchContext(parent context.Context, task *model.Task, info *relaycommon.RelayInfo) (context.Context, context.CancelFunc) {
+	owner := videoDispatchOwner{task, info.TaskSubmissionID, info.TaskSubmissionLeaseToken}
+	ctx := context.WithValue(parent, videoDispatchKey{}, owner)
+	return context.WithDeadline(ctx, time.Unix(task.Dispatch.CreatedAt, 0).Add(model.VideoDispatchTimeout))
+}
+
+func CheckVideoDispatch(ctx context.Context) error {
+	owner, ok := ctx.Value(videoDispatchKey{}).(videoDispatchOwner)
+	if !ok {
+		return model.ErrTaskSubmissionLeaseLost
+	}
+	return model.CheckVideoDispatch(ctx, owner.task, owner.submissionID, owner.lease)
+}
 
 func VideoKeyHash(c *gin.Context) string {
 	key := c.GetHeader("Idempotency-Key")
@@ -56,7 +80,7 @@ func StageNativeVideo(c *gin.Context, info *relaycommon.RelayInfo) (*model.Task,
 	task.Action = info.Action
 	task.Quota = info.PriceData.Quota
 	task.Properties.UpstreamModelName = ""
-	task.Dispatch = PendingSoraDispatch(info, VideoKeyHash(c), raw, "")
+	task.Dispatch = NativeVideoRoute(info).NewDispatch(VideoKeyHash(c), raw, "")
 	task.Dispatch.BodyHash = VideoBodyHash(c, raw)
 	task.PrivateData.TaskProtocol = NativeVideoProtocol(info.ChannelType)
 	task.PrivateData.RequestPath = c.Request.URL.Path
@@ -101,6 +125,9 @@ func FinishNativeVideo(info *relaycommon.RelayInfo, task *model.Task, id string,
 	}
 	if err != nil {
 		common.SysError(fmt.Sprintf("video ownership recovery pending for row %d", task.ID))
+		if saved, readErr := model.GetTaskByRowID(task.ID); readErr == nil {
+			*task = *saved
+		}
 	} else {
 		task.Status = model.TaskStatusQueued
 	}

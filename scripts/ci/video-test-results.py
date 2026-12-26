@@ -24,6 +24,11 @@ for suite, cases in {
     "TestAsyncTaskCangyuanLostCredential": ["failed-true", "failed-false"],
     "TestAsyncTaskCangyuanRedirectAliases": ["generations", "remix"],
     "TestAsyncTaskCangyuanMixedRoute": ["receipt", "disconnect", "redirect", "refused", "cross-group", "direct"],
+    "TestAsyncTaskCangyuanNativeRemix": [
+        "legacy-auto", "keyed-multi", "unkeyed-202", "unkeyed-504", "redirect", "revoked", "dedicated", "rotated",
+    ],
+    "TestAsyncTaskCangyuanTokenRelease": ["refusal", "expired-lease", "disabled", "expired-token", "deleted"],
+    "TestAsyncTaskCangyuanDispatchFence": ["native-resume", "dedicated-resume", "live"],
 }.items():
     required.update(f"{suite}/{case}" for case in cases)
 

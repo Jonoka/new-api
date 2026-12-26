@@ -1026,6 +1026,13 @@ func RelayTask(c *gin.Context) {
 	if relayInfo.LockedChannel != nil {
 		// remix / continuation 必须绑定原任务渠道，不使用跨组预算。
 		maxRetries = common.RetryTimes
+		if relayInfo.LockedKeyIndex != nil {
+			if limitErr := middleware.CheckModelRequestRateLimitForGroup(c, relayInfo.UsingGroup); limitErr != nil {
+				metricErr = limitErr
+				respondTaskError(c, service.TaskErrorFromAPIError(limitErr))
+				return
+			}
+		}
 	}
 
 	for attemptIndex := 0; attemptIndex <= maxRetries; attemptIndex++ {
@@ -1034,8 +1041,8 @@ func RelayTask(c *gin.Context) {
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
 			channel = lockedCh
-			if retryParam.GetRetry() > 0 {
-				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
+			if retryParam.GetRetry() > 0 || relayInfo.LockedKeyIndex != nil {
+				if setupErr := middleware.SetupContextForSelectedChannelWithPreferredMultiKeyIndex(c, channel, relayInfo.OriginModelName, relayInfo.LockedKeyIndex); setupErr != nil {
 					if pendingTaskFailure != nil {
 						finalizePendingChannelFailure(c, relayInfo, pendingTaskFailure)
 						taskErr = pendingTaskError
@@ -1111,7 +1118,7 @@ func RelayTask(c *gin.Context) {
 					// Retain the order even if the request can no longer be replayed.
 					key = ""
 				}
-				pendingDispatch = service.PendingSoraDispatch(relayInfo, key, raw, result.UpstreamTaskID)
+				pendingDispatch = service.NativeVideoRoute(relayInfo).NewDispatch(key, raw, result.UpstreamTaskID)
 			}
 			break
 		}
@@ -1175,6 +1182,9 @@ func RelayTask(c *gin.Context) {
 			task.TaskID = result.PublicTaskID
 		}
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
+		if relaychannel.IsNativeVideoSubmit(relayInfo) && pendingDispatch == nil {
+			task.PrivateData.NativeRouteHash = service.NativeVideoRoute(relayInfo).Fingerprint()
+		}
 		task.PrivateData.RequestPath = relayInfo.RequestURLPath
 		task.PrivateData.BillingSource = relayInfo.BillingSource
 		task.PrivateData.SubscriptionId = relayInfo.SubscriptionId

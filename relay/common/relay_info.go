@@ -937,6 +937,8 @@ type TaskRelayInfo struct {
 	// a specific channel (e.g., remix on origin task's channel). Stored as any
 	// to avoid an import cycle with model; callers type-assert to *model.Channel.
 	LockedChannel any
+	// A native remix must stay on the original credential even on retries.
+	LockedKeyIndex *int
 }
 
 type TaskSubmitReq struct {

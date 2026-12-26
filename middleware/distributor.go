@@ -257,6 +257,8 @@ func Distribute() func(c *gin.Context) {
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if !shouldSelectChannel && channel == nil {
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelRequest.Model)
+			// Remix binds its original channel in the task controller.
+			defer releaseChannelConcurrencyForContext(c)
 			c.Next()
 			return
 		}

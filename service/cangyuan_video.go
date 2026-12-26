@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -90,10 +92,7 @@ func parseVideoReceipt(raw []byte) videoReceipt {
 	return v
 }
 
-func (r *CangyuanRoute) exchange(id string, body []byte, requestPath string) (videoReceipt, int, int) {
-	// A client disconnect must not discard an acceptance receipt.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+func (r *CangyuanRoute) exchange(ctx context.Context, id string, body []byte, requestPath string) (videoReceipt, int, int) {
 	method, endpoint := http.MethodPost, r.base+"/v1/videos"
 	if id != "" {
 		if strings.HasPrefix(requestPath, "/v1/video/generations") {
@@ -114,6 +113,9 @@ func (r *CangyuanRoute) exchange(id string, body []byte, requestPath string) (vi
 		return videoReceipt{}, 0, 0
 	}
 	client := &http.Client{Transport: base.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if method == http.MethodPost && CheckVideoDispatch(ctx) != nil {
+		return videoReceipt{}, 0, 0
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return videoReceipt{}, 0, 0
@@ -156,11 +158,9 @@ func videoRef(routeHash, id string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(routeHash+"\x00"+id)))
 }
 
-// Freeze the ordinary primary for reconciliation only. The poller independently
-// validates the current URL and credentials before it can issue a GET.
-func PendingSoraDispatch(info *relaycommon.RelayInfo, keyHash string, raw []byte, providerID string) *model.MediaDispatch {
-	route := &CangyuanRoute{strings.TrimRight(info.ChannelBaseUrl, "/"), info.ApiKey, info.ChannelSetting.Proxy}
-	return route.NewDispatch(keyHash, raw, providerID)
+// Fingerprint the selected ordinary route for future polling and remix.
+func NativeVideoRoute(info *relaycommon.RelayInfo) *CangyuanRoute {
+	return &CangyuanRoute{strings.TrimRight(info.ChannelBaseUrl, "/"), info.ApiKey, info.ChannelSetting.Proxy}
 }
 
 func (r *CangyuanRoute) NewDispatch(keyHash string, raw []byte, providerID string) *model.MediaDispatch {
@@ -185,12 +185,13 @@ func resolveVideo(row *model.MediaDispatch, id string, operator int) error {
 
 // A process exit on either side of the POST leaves a visible unresolved row.
 // No recovery path can invoke this method.
-func (r *CangyuanRoute) Submit(task *model.Task, body []byte) {
-	// Never start a stale send after the operator reconciliation window opens.
-	if task.Dispatch == nil || task.Dispatch.CreatedAt < time.Now().Unix()-60 {
+func (r *CangyuanRoute) Submit(task *model.Task, body []byte, info *relaycommon.RelayInfo) {
+	if task.Dispatch == nil {
 		return
 	}
-	v, code, _ := r.exchange("", body, "")
+	ctx, cancel := VideoDispatchContext(context.Background(), task, info)
+	defer cancel()
+	v, code, _ := r.exchange(ctx, "", body, "")
 	id := v.ID
 	if id == "" && !v.refused(code) {
 		return
@@ -255,19 +256,83 @@ func ConfirmVideoOutcome(rowID int64, localID, providerID, resultURL string, fai
 	return model.DeliverPendingTaskAccountingLogs(ctx, 100)
 }
 
+// ResolveNativeRemix authorizes a new charge against the original concrete
+// group. Historical single-key tasks may predate route fingerprints.
+func ResolveNativeRemix(c *gin.Context, task *model.Task, ch *model.Channel, publicModel string) (string, int, error) {
+	denied := errors.New("original video route unavailable")
+	if task.UserId != c.GetInt("id") || task.ChannelId != ch.Id || task.Status != model.TaskStatusSuccess ||
+		(ch.Type != constant.ChannelTypeSora && ch.Type != constant.ChannelTypeOpenAI) || ch.Status != common.ChannelStatusEnabled {
+		return "", 0, denied
+	}
+	if pinned := c.GetString("specific_channel_id"); pinned != "" && pinned != strconv.Itoa(ch.Id) {
+		return "", 0, denied
+	}
+	if task.PrivateData.TokenId > 0 && task.PrivateData.TokenId != c.GetInt("token_id") {
+		return "", 0, denied
+	}
+	if task.Group == "" && !task.IsNativeVideoDispatch() {
+		task.Group = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	}
+	if task.Group == "auto" || strings.Contains(task.Group, ",") || !videoScopeAllowed(c, task.Group, publicModel) ||
+		!model.IsChannelEnabledForGroupModel(task.Group, publicModel, ch.Id) {
+		return "", 0, denied
+	}
+	var settings dto.ChannelSettings
+	var other dto.ChannelOtherSettings
+	if (ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &settings) != nil) ||
+		(ch.OtherSettings != "" && common.UnmarshalJsonStr(ch.OtherSettings, &other) != nil) ||
+		(ch.Type == constant.ChannelTypeSora && other.CangyuanVideoEnabled) {
+		return "", 0, denied
+	}
+	providerID, hash := task.GetUpstreamTaskID(), task.PrivateData.NativeRouteHash
+	if task.IsNativeVideoDispatch() {
+		var row model.MediaDispatch
+		if task.PrivateData.TokenId <= 0 || task.PrivateData.TaskProtocol != NativeVideoProtocol(ch.Type) ||
+			model.DB.Where("task_row_id = ?", task.ID).First(&row).Error != nil || row.Rejected || row.RouteHash == "" {
+			return "", 0, denied
+		}
+		providerID, hash = row.ProviderID, row.RouteHash
+	} else if task.Platform != "" && task.Platform != constant.TaskPlatform(strconv.Itoa(ch.Type)) {
+		return "", 0, denied
+	}
+	if !videoProviderID.MatchString(providerID) {
+		return "", 0, denied
+	}
+	if hash == "" {
+		key := task.PrivateData.Key
+		if key == "" && !ch.ChannelInfo.IsMultiKey {
+			key = ch.Key
+		}
+		route := videoRoute(ch.GetBaseURL(), key, settings.Proxy, true)
+		if route == nil {
+			return "", 0, denied
+		}
+		hash = route.Fingerprint()
+	}
+	_, index := matchingVideoRoute(ch, settings.Proxy, hash, true)
+	if index < 0 {
+		return "", 0, denied
+	}
+	return providerID, index, nil
+}
+
 func CanReadVideo(c *gin.Context, task *model.Task) bool {
 	if task == nil || task.UserId != c.GetInt("id") || task.PrivateData.TokenId <= 0 || task.PrivateData.TokenId != c.GetInt("token_id") {
 		return false
 	}
+	return videoScopeAllowed(c, task.Group, task.Properties.OriginModelName)
+}
+
+func videoScopeAllowed(c *gin.Context, actualGroup, publicModel string) bool {
 	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
 		limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
-		if !limits[ratio_setting.FormatMatchingModelName(task.Properties.OriginModelName)] {
+		if !limits[ratio_setting.FormatMatchingModelName(publicModel)] {
 			return false
 		}
 	}
 	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	if CheckTokenGroupRatioLimit(c, userGroup, task.Group) != nil {
+	if CheckTokenGroupRatioLimit(c, userGroup, actualGroup) != nil {
 		return false
 	}
 	groups := strings.Split(group, ",")
@@ -275,7 +340,7 @@ func CanReadVideo(c *gin.Context, task *model.Task) bool {
 		groups = GetUserAutoGroup(userGroup)
 	}
 	for _, allowed := range groups {
-		if strings.TrimSpace(allowed) == task.Group && task.Group != "" {
+		if strings.TrimSpace(allowed) == actualGroup && actualGroup != "" {
 			return true
 		}
 	}

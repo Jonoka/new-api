@@ -1,6 +1,9 @@
 package model
 
 import (
+	"context"
+	"time"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
@@ -27,6 +30,16 @@ func StageVideoSubmission(task *Task, submissionID, lease string) error {
 		if owner.UserID != task.UserId || owner.TokenID != task.PrivateData.TokenId || owner.ReservedQuota != task.Quota ||
 			owner.SubscriptionID != task.PrivateData.SubscriptionId || owner.FundingSource != task.PrivateData.BillingSource {
 			return ErrTaskSubmissionConflict
+		}
+		now := getDBTimestampTx(tx)
+		if owner.LeaseExpiresAt <= now {
+			return ErrTaskSubmissionLeaseLost
+		}
+		task.Dispatch.CreatedAt = now
+		// Renew while holding the live owner, so the fixed HTTP deadline falls
+		// inside this lease even after a long admission or a refused attempt.
+		if err := tx.Model(&owner).Update("lease_expires_at", now+int64(TaskSubmissionLeaseDuration/time.Second)).Error; err != nil {
+			return err
 		}
 		if owner.TaskRowID == nil {
 			if task.ID != 0 {
@@ -57,6 +70,47 @@ func StageVideoSubmission(task *Task, submissionID, lease string) error {
 		return nil
 	})
 }
+
+// The native sender owns a live reservation. The dedicated sender has already
+// transferred it. An expired native owner cannot use the dedicated path.
+func CheckVideoDispatch(ctx context.Context, task *Task, submissionID, lease string) error {
+	row := task.Dispatch
+	if row == nil || row.TaskRowID != task.ID || task.ID <= 0 || submissionID == "" || lease == "" {
+		return ErrTaskSubmissionConflict
+	}
+	db := DB.WithContext(ctx)
+	deadline, bounded := ctx.Deadline()
+	if !bounded || ctx.Err() != nil || !time.Now().Before(deadline) {
+		return ErrTaskSubmissionLeaseLost
+	}
+	if deadline.After(time.Unix(row.CreatedAt, 0).Add(VideoDispatchTimeout)) {
+		return ErrTaskSubmissionLeaseLost
+	}
+	query := db.Model(&TaskSubmission{}).
+		Joins("JOIN tasks AS t ON t.id = task_submissions.task_row_id").
+		Joins("JOIN media_dispatches AS d ON d.task_row_id = t.id").
+		Joins("LEFT JOIN task_accountings AS a ON a.task_row_id = t.id").
+		Where("task_submissions.submission_id = ? AND task_submissions.lease_token = ?", submissionID, lease).
+		Where("task_submissions.user_id = ? AND task_submissions.token_id = ?", task.UserId, task.PrivateData.TokenId).
+		Where("t.id = ? AND t.task_id = ? AND t.user_id = ? AND t.channel_id = ? AND t.platform = ?", task.ID, task.TaskID, task.UserId, task.ChannelId, constant.TaskPlatformCangyuanVideo).
+		Where("d.key_hash = ? AND d.body_hash = ? AND d.route_hash = ? AND d.created_at = ?", row.KeyHash, row.BodyHash, row.RouteHash, row.CreatedAt).
+		Where("d.rejected = ? AND d.provider_id = ? AND d.next_poll = 0", false, "")
+	if task.IsNativeVideoDispatch() {
+		query = query.Where("task_submissions.state = ? AND task_submissions.lease_expires_at > ? AND t.status = ? AND a.task_row_id IS NULL", TaskSubmissionStateActive, deadline.Unix(), TaskStatusSubmitted)
+	} else {
+		query = query.Where("task_submissions.state = ? AND t.status = ? AND a.decision_id = ? AND a.money_applied = ?", TaskSubmissionStateTransferred, TaskStatusQueued, "", false)
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 1 || ctx.Err() != nil || !time.Now().Before(deadline) {
+		return ErrTaskSubmissionLeaseLost
+	}
+	return nil
+}
+
+const VideoDispatchTimeout = 30 * time.Second
 
 // Only the live owner can move its own refused attempt to the next route.
 func replaceRefusedDispatchTx(tx *gorm.DB, task *Task) error {

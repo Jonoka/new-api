@@ -355,11 +355,9 @@ func reconcileTokenReservationTx(tx *gorm.DB, req GroupReservationRequest, pendi
 	if err != nil {
 		return err
 	}
-	return tokenTx.Model(&Token{}).Where("id = ?", req.TokenId).Updates(map[string]interface{}{
-		"remain_quota":  newRemain,
-		"used_quota":    newUsed,
-		"accessed_time": common.GetTimestamp(),
-	}).Error
+	updates := tokenQuotaUpdates(tx, &token, newRemain, newUsed)
+	updates["accessed_time"] = common.GetTimestamp()
+	return tokenTx.Model(&Token{}).Where("id = ?", req.TokenId).Updates(updates).Error
 }
 
 func reconcileSubscriptionReservationTx(tx *gorm.DB, req GroupReservationRequest, reservationDelta int) (*GroupReservationResult, error) {

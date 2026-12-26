@@ -840,10 +840,7 @@ func releaseTaskSubmissionTokenTx(tx *gorm.DB, tokenID, reservedQuota int) error
 	if used < 0 {
 		return errors.New("task submission release would make token used quota negative")
 	}
-	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(map[string]any{
-		"remain_quota": remain,
-		"used_quota":   used,
-	}).Error
+	return tx.Unscoped().Model(&Token{}).Where("id = ?", tokenID).Updates(tokenQuotaUpdates(tx, &token, remain, used)).Error
 }
 
 // RecoverExpiredTaskSubmissions releases expired active reservations exactly

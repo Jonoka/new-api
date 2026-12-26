@@ -59,7 +59,9 @@ func pollCangyuanVideo(row model.MediaDispatch) error {
 	if route == nil {
 		return deferVideoPoll(&row, 0)
 	}
-	v, code, retryAfter := route.exchange(row.ProviderID, nil, task.PrivateData.RequestPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	v, code, retryAfter := route.exchange(ctx, row.ProviderID, nil, task.PrivateData.RequestPath)
 	if code != http.StatusOK || v.ID != row.ProviderID {
 		return deferVideoPoll(&row, retryAfter)
 	}
@@ -123,6 +125,11 @@ func frozenVideoRoute(task *model.Task, row *model.MediaDispatch, ch *model.Chan
 	if ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &settings) != nil {
 		return nil
 	}
+	route, _ := matchingVideoRoute(ch, settings.Proxy, row.RouteHash, native)
+	return route
+}
+
+func matchingVideoRoute(ch *model.Channel, proxy, fingerprint string, native bool) (*CangyuanRoute, int) {
 	keys := []string{ch.Key}
 	if ch.ChannelInfo.IsMultiKey {
 		keys = ch.GetKeys()
@@ -131,12 +138,12 @@ func frozenVideoRoute(task *model.Task, row *model.MediaDispatch, ch *model.Chan
 		if status, exists := ch.ChannelInfo.MultiKeyStatusList[i]; ch.ChannelInfo.IsMultiKey && exists && status != common.ChannelStatusEnabled {
 			continue
 		}
-		route := videoRoute(ch.GetBaseURL(), key, settings.Proxy, native)
-		if route != nil && route.Fingerprint() == row.RouteHash {
-			return route
+		route := videoRoute(ch.GetBaseURL(), key, proxy, native)
+		if route != nil && route.Fingerprint() == fingerprint {
+			return route, i
 		}
 	}
-	return nil
+	return nil, -1
 }
 
 func NativeVideoContent(task *model.Task, ch *model.Channel) (endpoint, key, proxy string, err error) {

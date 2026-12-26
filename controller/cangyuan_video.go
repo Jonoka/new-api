@@ -164,7 +164,7 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 	service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, price.Quota, nil)
 	// Commit-error reconciliation reloads the Task without transient fields.
 	task.Dispatch = dispatch
-	route.Submit(task, body)
+	route.Submit(task, body, info)
 	saved, err := model.GetTaskByRowID(task.ID)
 	if err != nil {
 		// Never expose a speculative terminal state on a failed readback.
