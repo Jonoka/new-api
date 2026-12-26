@@ -37,7 +37,7 @@ func videoRecoveryDB(t *testing.T) *gorm.DB {
 }
 
 func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
-	for _, scenario := range []string{"receipt", "disconnect", "refused"} {
+	for _, scenario := range []string{"receipt", "disconnect", "redirect", "refused"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := videoRecoveryDB(t)
 			user, token := seedAsyncTaskControllerFunding(t, db, 20000)
@@ -55,6 +55,9 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 					fmt.Fprint(w, `{"task_id":"primary-id","status":504}`)
 				case "disconnect":
 					panic(http.ErrAbortHandler)
+				case "redirect":
+					w.Header().Set("Location", "/second-post")
+					w.WriteHeader(http.StatusTemporaryRedirect)
 				case "refused":
 					w.WriteHeader(429)
 					fmt.Fprint(w, `{"error":{"message":"rate limited"}}`)

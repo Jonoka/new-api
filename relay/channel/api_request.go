@@ -674,14 +674,21 @@ func selectRelayHTTPClient(c *gin.Context, info *common.RelayInfo) (*http.Client
 }
 
 func applyRelayRedirectPolicy(client *http.Client, info *common.RelayInfo) *http.Client {
-	if client == nil || info == nil || info.RelayMode != constant.RelayModeAlphaSearch {
+	if client == nil || info == nil {
 		return client
 	}
-	alphaClient := *client
-	alphaClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+	videoSubmit := info.RelayMode == constant.RelayModeVideoSubmit && info.ChannelMeta != nil &&
+		(info.ChannelType == rootconstant.ChannelTypeSora || info.ChannelType == rootconstant.ChannelTypeOpenAI)
+	if info.RelayMode != constant.RelayModeAlphaSearch && !videoSubmit {
+		return client
+	}
+	// Keep the native body factory for independent readers. A redirect must
+	// never authorize a second upstream submission.
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return &alphaClient
+	return &noRedirect
 }
 
 // newRelayHTTPRequest 继承入口请求上下文，使客户端断开或后台任务超时能够
@@ -804,7 +811,6 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	}
 	var wroteHeaders atomic.Bool
 	if req.Method == http.MethodPost && c.Request.URL.Path == "/v1/videos" {
-		req.GetBody = nil
 		trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
