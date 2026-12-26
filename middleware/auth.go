@@ -335,6 +335,10 @@ func WssAuth(c *gin.Context) {
 // TokenOrUserAuth allows either session-based user auth or API token auth.
 // Used for endpoints that need to be accessible from both the dashboard and API clients.
 func TokenOrUserAuth() func(c *gin.Context) {
+	return TokenOrUserAuthWithVideoLookup(nil)
+}
+
+func TokenOrUserAuthWithVideoLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// Try session auth first (dashboard users)
 		session := sessions.Default(c)
@@ -354,7 +358,7 @@ func TokenOrUserAuth() func(c *gin.Context) {
 			}
 		}
 		// Fall back to token auth (API clients)
-		TokenAuth()(c)
+		TokenAuthWithVideoLookup(lookup)(c)
 	}
 }
 
@@ -487,8 +491,9 @@ func TokenAuthWithVideoLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
 			key = parts[0]
 		}
 		validate := model.ValidateUserToken
-		videoLookup := lookup != nil && ((c.Request.Method == http.MethodGet && c.FullPath() == "/v1/videos/:task_id") ||
-			(c.Request.Method == http.MethodPost && c.FullPath() == "/v1/videos" && c.GetHeader("Idempotency-Key") != ""))
+		videoLookup := lookup != nil && ((c.Request.Method == http.MethodGet && (c.FullPath() == "/v1/videos/:task_id" || c.FullPath() == "/v1/video/generations/:task_id" || c.FullPath() == "/v1/videos/:task_id/content")) ||
+			(c.Request.Method == http.MethodPost && c.GetHeader("Idempotency-Key") != "" &&
+				(c.FullPath() == "/v1/videos" || c.FullPath() == "/v1/video/generations" || c.FullPath() == "/v1/videos/:video_id/remix")))
 		if videoLookup {
 			validate = model.ValidateVideoLookupToken
 		}

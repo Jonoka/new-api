@@ -104,6 +104,21 @@ func DecodeLocalTaskID(id string) (string, error) {
 	return string(b), nil
 }
 
+// SoraStatus is shared by the native adapter and its durable receipt poller.
+func SoraStatus(status string) string {
+	switch status {
+	case "queued", "pending":
+		return model.TaskStatusQueued
+	case "processing", "in_progress", "running":
+		return model.TaskStatusInProgress
+	case "completed", "succeeded", "success":
+		return model.TaskStatusSuccess
+	case "failed", "cancelled", "canceled":
+		return model.TaskStatusFailure
+	}
+	return ""
+}
+
 // BuildProxyURL constructs the video proxy URL using the public task ID.
 // e.g., "https://your-server.com/v1/videos/task_xxxx/content"
 func BuildProxyURL(taskID string) string {

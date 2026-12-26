@@ -49,18 +49,28 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
+	if task.Platform == constant.TaskPlatformCangyuanVideo && c.GetInt("token_id") > 0 && !service.CanReadVideo(c, task) {
+		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
+		return
+	}
 	if task.Status != model.TaskStatusSuccess {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error",
 			fmt.Sprintf("Task is not completed yet, current status: %s", task.Status))
 		return
 	}
 
-	if task.Platform == constant.TaskPlatformCangyuanVideo {
+	nativeDispatch := task.IsNativeVideoDispatch()
+	if task.Platform == constant.TaskPlatformCangyuanVideo && !nativeDispatch {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error", "Use video_url from the video status response")
 		return
 	}
 
-	channel, err := model.CacheGetChannel(task.ChannelId)
+	var channel *model.Channel
+	if nativeDispatch {
+		channel, err = model.GetChannelById(task.ChannelId, true)
+	} else {
+		channel, err = model.CacheGetChannel(task.ChannelId)
+	}
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to get channel for task %s: %s", taskID, err.Error()))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to retrieve channel information")
@@ -71,8 +81,17 @@ func VideoProxy(c *gin.Context) {
 		baseURL = "https://api.openai.com"
 	}
 
-	var videoURL string
-	proxy := channel.GetSetting().Proxy
+	var videoURL, proxy string
+	apiKey := channel.Key
+	if nativeDispatch {
+		videoURL, apiKey, proxy, err = service.NativeVideoContent(task, channel)
+		if err != nil {
+			videoProxyError(c, http.StatusServiceUnavailable, "server_error", "Original video route unavailable")
+			return
+		}
+	} else {
+		proxy = channel.GetSetting().Proxy
+	}
 	client := service.GetSSRFProtectedHTTPClient()
 	if proxy != "" {
 		// 渠道代理路径的连接由代理侧建立，无法做拨号时逐 IP 校验，
@@ -117,8 +136,10 @@ func VideoProxy(c *gin.Context) {
 			return
 		}
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeSora:
-		videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, task.GetUpstreamTaskID())
-		req.Header.Set("Authorization", "Bearer "+channel.Key)
+		if !nativeDispatch {
+			videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, task.GetUpstreamTaskID())
+		}
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	default:
 		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)
 		videoURL = task.GetResultURL()
@@ -159,6 +180,11 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
+	if nativeDispatch {
+		isolated := *client
+		isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &isolated
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to fetch video from %s: %s", videoURL, err.Error()))
@@ -175,12 +201,19 @@ func VideoProxy(c *gin.Context) {
 	}
 
 	for key, values := range resp.Header {
+		if nativeDispatch && key != "Content-Type" && key != "Content-Length" {
+			continue
+		}
 		for _, value := range values {
 			c.Writer.Header().Add(key, value)
 		}
 	}
 
-	c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	if nativeDispatch {
+		c.Writer.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	}
 	c.Writer.WriteHeader(resp.StatusCode)
 	if _, err = io.Copy(c.Writer, resp.Body); err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to stream video content: %s", err.Error()))

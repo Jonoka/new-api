@@ -82,26 +82,29 @@ type AsyncTaskHandoffRequest struct {
 }
 
 type TaskTerminalDecision struct {
-	TaskRowID      int64
-	ExpectedStatus TaskStatus
-	Status         TaskStatus
-	Progress       string
-	StartTime      int64
-	FinishTime     int64
-	FailReason     string
-	ResultURL      string
-	Data           []byte
-	FinalQuota     int
-	Reason         string
+	VideoOperator   int
+	VideoProviderID string
+	TaskRowID       int64
+	ExpectedStatus  TaskStatus
+	Status          TaskStatus
+	Progress        string
+	StartTime       int64
+	FinishTime      int64
+	FailReason      string
+	ResultURL       string
+	Data            []byte
+	FinalQuota      int
+	Reason          string
 }
 
 type taskTerminalFields struct {
-	Progress   string `json:"progress"`
-	StartTime  int64  `json:"start_time"`
-	FinishTime int64  `json:"finish_time"`
-	FailReason string `json:"fail_reason,omitempty"`
-	ResultURL  string `json:"result_url,omitempty"`
-	Data       []byte `json:"data,omitempty"`
+	VideoOperator int    `json:"video_operator,omitempty"`
+	Progress      string `json:"progress"`
+	StartTime     int64  `json:"start_time"`
+	FinishTime    int64  `json:"finish_time"`
+	FailReason    string `json:"fail_reason,omitempty"`
+	ResultURL     string `json:"result_url,omitempty"`
+	Data          []byte `json:"data,omitempty"`
 }
 
 type TaskTerminalDecisionResult struct {
@@ -163,12 +166,23 @@ func PersistAsyncTaskHandoffTx(tx *gorm.DB, req AsyncTaskHandoffRequest) (*TaskA
 	}
 
 	if task.Platform == constant.TaskPlatformCangyuanVideo {
-		if task.Dispatch == nil || task.Dispatch.KeyHash == "" || task.Dispatch.BodyHash == "" {
+		switch {
+		case req.ExpectedStatus == TaskStatusSubmitted && task.IsNativeVideoDispatch() && task.Dispatch == nil:
+			var row MediaDispatch
+			if err := tx.Where("task_row_id = ? AND rejected = ?", task.ID, false).First(&row).Error; err != nil {
+				return nil, err
+			}
+		case task.Dispatch == nil || task.Dispatch.KeyHash == "" || task.Dispatch.BodyHash == "":
 			return nil, errors.New("missing media dispatch identity")
-		}
-		task.Dispatch.TaskRowID = task.ID
-		if err := tx.Create(task.Dispatch).Error; err != nil {
-			return nil, err
+		case req.ExpectedStatus == TaskStatusSubmitted:
+			if err := replaceRefusedDispatchTx(tx, task); err != nil {
+				return nil, err
+			}
+		default:
+			task.Dispatch.TaskRowID = task.ID
+			if err := tx.Create(task.Dispatch).Error; err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -304,6 +318,23 @@ func AcceptTaskTerminalDecision(ctx context.Context, decision TaskTerminalDecisi
 		if err := lockForUpdate(tx).Where("id = ?", decision.TaskRowID).First(&task).Error; err != nil {
 			return err
 		}
+		if decision.VideoOperator != 0 {
+			var row MediaDispatch
+			if err := lockForUpdate(tx).Where("task_row_id = ?", task.ID).First(&row).Error; err != nil {
+				return err
+			}
+			if task.Platform != constant.TaskPlatformCangyuanVideo || decision.VideoOperator < 1 || row.ProviderID == "" ||
+				row.ProviderID != decision.VideoProviderID || row.Rejected || row.CreatedAt > getDBTimestampTx(tx)-120 {
+				return ErrTaskAccountingConflict
+			}
+			if accounting.DecisionID != "" {
+				var previous taskTerminalFields
+				if common.Unmarshal([]byte(accounting.DecisionJSON), &previous) != nil || previous.VideoOperator != decision.VideoOperator ||
+					accounting.DecisionStatus != decision.Status || previous.ResultURL != decision.ResultURL {
+					return ErrTaskAccountingConflict
+				}
+			}
+		}
 		if accounting.DecisionID != "" {
 			outcome = TaskTerminalDecisionResult{Won: false, Applied: accounting.MoneyApplied, Accounting: accounting, Task: task}
 			return nil
@@ -313,7 +344,8 @@ func AcceptTaskTerminalDecision(ctx context.Context, decision TaskTerminalDecisi
 			return nil
 		}
 		fields := taskTerminalFields{
-			Progress: decision.Progress, StartTime: decision.StartTime, FinishTime: decision.FinishTime,
+			VideoOperator: decision.VideoOperator,
+			Progress:      decision.Progress, StartTime: decision.StartTime, FinishTime: decision.FinishTime,
 			FailReason: cleanTaskAccountingReason(decision.FailReason), ResultURL: decision.ResultURL,
 			Data: append([]byte(nil), decision.Data...),
 		}

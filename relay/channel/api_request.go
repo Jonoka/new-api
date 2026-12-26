@@ -673,13 +673,16 @@ func selectRelayHTTPClient(c *gin.Context, info *common.RelayInfo) (*http.Client
 	return service.GetHttpClient(), nil
 }
 
+func IsNativeVideoSubmit(info *common.RelayInfo) bool {
+	return info != nil && info.RelayMode == constant.RelayModeVideoSubmit && info.ChannelMeta != nil &&
+		(info.ChannelType == rootconstant.ChannelTypeSora || info.ChannelType == rootconstant.ChannelTypeOpenAI)
+}
+
 func applyRelayRedirectPolicy(client *http.Client, info *common.RelayInfo) *http.Client {
 	if client == nil || info == nil {
 		return client
 	}
-	videoSubmit := info.RelayMode == constant.RelayModeVideoSubmit && info.ChannelMeta != nil &&
-		(info.ChannelType == rootconstant.ChannelTypeSora || info.ChannelType == rootconstant.ChannelTypeOpenAI)
-	if info.RelayMode != constant.RelayModeAlphaSearch && !videoSubmit {
+	if info.RelayMode != constant.RelayModeAlphaSearch && !IsNativeVideoSubmit(info) {
 		return client
 	}
 	// Keep the native body factory for independent readers. A redirect must
@@ -810,7 +813,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
 	var wroteHeaders atomic.Bool
-	if req.Method == http.MethodPost && c.Request.URL.Path == "/v1/videos" {
+	if req.Method == http.MethodPost && IsNativeVideoSubmit(info) {
 		trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}

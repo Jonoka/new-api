@@ -114,7 +114,15 @@ jobs:
         run: go test ./relay ./router ./relay/channel/openai ./relay/channel/codex ./service/openaicompat -run 'GPT6|CustomTool|CountTokens' -count=1 -v
 
       - name: Check video validation, durable admission and polling
-        run: go test ./relay/channel/task/sora ./controller -run Cangyuan -count=1 -v
+        env:
+          NEW_API_TEST_POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/newapi_test_ci?sslmode=disable
+          NEW_API_TEST_MYSQL_DSN: root:mysql_ci_only@tcp(127.0.0.1:3306)/newapi_test_ci?charset=utf8mb4&parseTime=True&loc=Local
+        shell: bash
+        run: |
+          set -eo pipefail
+          go test -json ./relay/channel/task/sora ./controller ./model ./service ./relay ./relay/channel \
+            -run 'Cangyuan|^Test(TaskAccountingMediaDispatchCrossDatabase|AsyncTaskImageTasksEndpointPublishesOnlyAfterDurableHandoff|ImageTasksEndpointAccepts202|RelayImageTaskSubmitPassesThroughSynchronousResponseWithoutTaskID|DoTaskApiRequestPreservesNativeBodyFactory)$' \
+            -count=1 | python3 scripts/ci/video-test-results.py
 
       - name: Check B accounting before frontend builds
         env:

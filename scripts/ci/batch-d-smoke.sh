@@ -105,8 +105,8 @@ for target in c production; do
     # Keep the original rehearsal read-only. Exercise delivery and writes on
     # a separate copy with the dedicated channels and abilities withdrawn.
     docker exec "$TEST_POSTGRES_CONTAINER" createdb -U postgres -T newapi_candidate_smoke newapi_video_rollback
-    query "UPDATE channels SET status=2 WHERE name IN ('d-wallet-video','d-wallet-crash');
-      UPDATE abilities SET enabled=false WHERE model IN ('d-wallet-video','d-wallet-crash')" newapi_video_rollback
+    query "UPDATE channels SET status=2 WHERE name IN ('d-wallet-video','d-wallet-crash','mixed-backup');
+      UPDATE abilities SET enabled=false WHERE model IN ('d-wallet-video','d-wallet-crash','d-wallet-mixed')" newapi_video_rollback
     test "$(financial_snapshot newapi_video_rollback)" = "$snapshot"
     start newapi-batch-d-a 38001 "$rollback_image" newapi_video_rollback
     timeout 90s node scripts/ci/batch-d-video-rollback.mjs

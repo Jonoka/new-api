@@ -1,9 +1,7 @@
 package controller
 
 import (
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -19,15 +17,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func videoKeyHash(c *gin.Context) string {
-	key := c.GetHeader("Idempotency-Key")
-	if key == "" {
-		return ""
-	}
-	scope := fmt.Sprintf("videos:%d:%d:%s", c.GetInt("id"), c.GetInt("token_id"), key)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))
-}
-
 func videoError(status int, code string) *dto.TaskError {
 	return service.TaskErrorWrapperLocal(errors.New(code), code, status)
 }
@@ -38,12 +27,16 @@ func ReplayVideo(c *gin.Context) {
 	if c.Request.Method == http.MethodGet {
 		task, found, err := model.GetByTaskId(c.GetInt("id"), c.Param("task_id"))
 		if err == nil && found && task.Platform == constant.TaskPlatformCangyuanVideo && service.CanReadVideo(c, task) {
-			c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(task))
+			if c.FullPath() == "/v1/videos/:task_id/content" {
+				VideoProxy(c)
+			} else {
+				c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(task))
+			}
 			c.Abort()
 		}
 		return
 	}
-	if c.Request.Method != http.MethodPost || c.Request.URL.Path != "/v1/videos" {
+	if c.Request.Method != http.MethodPost {
 		return
 	}
 	task, taskErr := existingVideo(c)
@@ -61,7 +54,7 @@ func existingVideo(c *gin.Context) (*model.Task, *dto.TaskError) {
 	if len(keys) > 1 || (len(keys) == 1 && (strings.TrimSpace(keys[0]) == "" || len(keys[0]) > 255)) {
 		return nil, videoError(400, "invalid_idempotency_key")
 	}
-	keyHash := videoKeyHash(c)
+	keyHash := service.VideoKeyHash(c)
 	if keyHash == "" {
 		return nil, nil
 	}
@@ -72,8 +65,9 @@ func existingVideo(c *gin.Context) (*model.Task, *dto.TaskError) {
 	if row == nil {
 		return nil, nil
 	}
-	if c.ContentType() != "application/json" || c.Request.URL.RawQuery != "" {
-		return nil, videoError(400, "unsupported_video_request")
+	// The active owner may continue its own definitively refused attempt.
+	if info, ok := common.GetContextKeyType[*relaycommon.RelayInfo](c, constant.ContextKeyRelayInfo); ok && info.TaskSubmissionTaskRowID == row.TaskRowID {
+		return nil, nil
 	}
 	task, err := model.GetTaskByRowID(row.TaskRowID)
 	if err != nil || task.Platform != constant.TaskPlatformCangyuanVideo || !service.CanReadVideo(c, task) {
@@ -84,7 +78,7 @@ func existingVideo(c *gin.Context) (*model.Task, *dto.TaskError) {
 		return nil, videoError(400, "invalid_video_body")
 	}
 	raw, err := store.Bytes()
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != row.BodyHash {
+	if err != nil || service.VideoBodyHash(c, raw) != row.BodyHash {
 		return nil, videoError(409, "idempotency_key_conflict")
 	}
 	return task, nil
@@ -96,7 +90,7 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 		info.ChannelIsMultiKey || info.TokenId <= 0 || info.SkipTokenQuota || info.IsPlayground {
 		return nil, videoError(400, "unsupported_video_request")
 	}
-	if task, taskErr := existingVideo(c); task != nil || taskErr != nil {
+	if task, taskErr := existingVideo(c); taskErr != nil || task != nil {
 		if info.Billing != nil {
 			info.Billing.Refund(c)
 		}
@@ -119,6 +113,10 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 		return nil, service.TaskErrorWrapperLocal(err, "invalid_video_request", http.StatusBadRequest)
 	}
 	info.Action = constant.TaskActionGenerate
+	// Drop the earlier adapter's size variant before refreshing the final group.
+	if info.BaseTaskPrice != nil {
+		info.PriceData = *info.BaseTaskPrice
+	}
 	price, err := helper.ModelPriceHelperPerCall(c, info)
 	if err != nil || !price.UsePrice || price.ModelPriceUnit != types.ModelPriceUnitRequest || info.TieredBillingSnapshot != nil {
 		return nil, videoError(400, "video_request_price_required")
@@ -134,7 +132,9 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 		}
 		return nil, service.TaskErrorFromAPIError(apiErr)
 	}
-	info.PublicTaskID = model.GenerateTaskID()
+	if info.PublicTaskID == "" {
+		info.PublicTaskID = model.GenerateTaskID()
+	}
 	task := model.InitTask(constant.TaskPlatformCangyuanVideo, info)
 	task.Action = info.Action
 	task.Status = model.TaskStatusQueued
@@ -144,9 +144,14 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 		OriginModelName: info.OriginModelName, ModelPrice: price.ModelPrice, ModelPriceUnit: price.ModelPriceUnit,
 		GroupRatio: price.GroupRatioInfo.GroupRatio, PerCallBilling: true,
 	}
-	task.Dispatch = route.NewDispatch(videoKeyHash(c), raw, "")
+	task.Dispatch = route.NewDispatch(service.VideoKeyHash(c), raw, "")
 	dispatch := task.Dispatch
-	if err := service.HandoffTaskBilling(c, info, task, "", price.Quota); err != nil {
+	var expected model.TaskStatus
+	if info.TaskSubmissionTaskRowID > 0 {
+		task.ID = info.TaskSubmissionTaskRowID
+		expected = model.TaskStatusSubmitted
+	}
+	if err := service.HandoffTaskBilling(c, info, task, expected, price.Quota); err != nil {
 		// Concurrent claim losers must release only their own reservation.
 		if info.Billing != nil {
 			info.Billing.Refund(c)
@@ -171,14 +176,30 @@ func submitCangyuanVideo(c *gin.Context, info *relaycommon.RelayInfo, store comm
 }
 
 func ReconcileCangyuanVideo(c *gin.Context) {
+	if c.GetInt("role") != common.RoleRootUser {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
 	var input struct {
 		RowID      int64  `json:"task_row_id"`
 		LocalID    string `json:"task_id"`
 		ProviderID string `json:"provider_id"`
 		Rejected   bool   `json:"confirmed_rejected"`
+		Failed     bool   `json:"confirmed_failed"`
+		ResultURL  string `json:"confirmed_result_url"`
 	}
-	if common.DecodeJson(c.Request.Body, &input) != nil ||
-		service.ReconcileVideo(input.RowID, input.LocalID, input.ProviderID, input.Rejected, c.GetInt("id")) != nil {
+	err := common.DecodeJson(c.Request.Body, &input)
+	if err == nil {
+		switch {
+		case input.Rejected && (input.Failed || input.ResultURL != ""):
+			err = model.ErrTaskAccountingConflict
+		case input.Failed || input.ResultURL != "":
+			err = service.ConfirmVideoOutcome(input.RowID, input.LocalID, input.ProviderID, input.ResultURL, input.Failed, c.GetInt("id"))
+		default:
+			err = service.ReconcileVideo(input.RowID, input.LocalID, input.ProviderID, input.Rejected, c.GetInt("id"))
+		}
+	}
+	if err != nil {
 		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Video reconciliation conflict"})
 		return
 	}

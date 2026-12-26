@@ -25,6 +25,7 @@ import (
 )
 
 type TaskSubmitResult struct {
+	ManagedVideo   *model.Task
 	UpstreamTaskID string
 	PublicTaskID   string
 	TaskData       []byte
@@ -95,6 +96,9 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
 	}
 	info.LockedChannel = ch
+	if info.ChannelMeta == nil {
+		info.ChannelMeta = &relaycommon.ChannelMeta{}
+	}
 
 	if originTask.ChannelId != info.ChannelId {
 		key, _, newAPIError := ch.GetNextEnabledKey()
@@ -195,6 +199,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
 	}
 	info.PriceData = priceData
+	if channel.IsNativeVideoSubmit(info) && info.BaseTaskPrice == nil {
+		info.BaseTaskPrice = &priceData
+	}
 	for key, value := range presetRatios {
 		info.PriceData.AddOtherRatio(key, value)
 	}
@@ -257,13 +264,38 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 9. 发送请求
 	// A Sora-compatible primary can share a public model with an opt-in
 	// backup. Retain ambiguous deliveries on the original funded route.
-	soraSubmit := c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/videos" &&
-		(info.ChannelType == constant.ChannelTypeSora || info.ChannelType == constant.ChannelTypeOpenAI)
+	soraSubmit := c.Request.Method == http.MethodPost && channel.IsNativeVideoSubmit(info)
+	var staged *model.Task
+	if soraSubmit && c.GetHeader("Idempotency-Key") != "" && info.TokenId > 0 && !info.SkipTokenQuota && !info.IsPlayground {
+		staged, err = service.StageNativeVideo(c, info)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(errors.New("video ownership conflict"), "video_claim_failed", http.StatusConflict)
+		}
+	}
 	pending := func(id string) *TaskSubmitResult {
 		return &TaskSubmitResult{Platform: constant.TaskPlatformCangyuanVideo, PublicTaskID: info.PublicTaskID,
 			UpstreamTaskID: id, Quota: info.PriceData.Quota}
 	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
+	if staged != nil {
+		var id string
+		refused := err != nil && !errors.Is(err, channel.ErrVideoDeliveryUnknown)
+		if resp != nil {
+			defer resp.Body.Close()
+			const limit = 1 << 20
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if readErr == nil && len(raw) <= limit {
+				id, refused = service.VideoAcknowledgement(raw, resp.StatusCode)
+			}
+		}
+		if !service.FinishNativeVideo(info, staged, id, refused) {
+			return &TaskSubmitResult{ManagedVideo: staged, Quota: staged.Quota}, nil
+		}
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
+		}
+		return nil, service.TaskErrorWrapper(errors.New("video request refused"), "fail_to_fetch_task", resp.StatusCode)
+	}
 	if err != nil {
 		if soraSubmit && errors.Is(err, channel.ErrVideoDeliveryUnknown) {
 			return pending(""), nil

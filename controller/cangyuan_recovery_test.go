@@ -37,9 +37,12 @@ func videoRecoveryDB(t *testing.T) *gorm.DB {
 }
 
 func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
-	for _, scenario := range []string{"receipt", "disconnect", "redirect", "refused"} {
+	for _, scenario := range []string{"receipt", "disconnect", "redirect", "refused", "cross-group", "direct"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := videoRecoveryDB(t)
+			oldVariants := ratio_setting.ModelPriceVariants2JSONString()
+			t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceVariantsByJSONString(oldVariants)) })
+			require.NoError(t, ratio_setting.UpdateModelPriceVariantsByJSONString(`{"sd27-seedance-2.0-fast":{"resolution_enabled":true,"rules":[{"resolution":"720x1280","price":0.004}]}}`))
 			user, token := seedAsyncTaskControllerFunding(t, db, 20000)
 			var posts, backups, gets atomic.Int32
 			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +61,11 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 				case "redirect":
 					w.Header().Set("Location", "/second-post")
 					w.WriteHeader(http.StatusTemporaryRedirect)
-				case "refused":
+				case "refused", "cross-group":
+					var reserved model.Task
+					if err := db.Where("user_id = ?", user.Id).First(&reserved).Error; err != nil || reserved.Quota != 2000 {
+						t.Error("ordinary primary did not reserve its size variant before POST")
+					}
 					w.WriteHeader(429)
 					fmt.Fprint(w, `{"error":{"message":"rate limited"}}`)
 				}
@@ -78,27 +85,62 @@ func TestAsyncTaskCangyuanMixedRoute(t *testing.T) {
 			}
 			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", first.Id).Update("priority", 100).Error)
 			require.Positive(t, common.RetryTimes)
-			c, rec := finalGroupRelayContext(t, user, token, first, "fg-same", "fg-same", common.GetUUID())
+			group, tokenGroup, initial := "fg-same", "fg-same", first
+			if scenario == "direct" {
+				initial = second
+			}
+			if scenario == "cross-group" {
+				group, tokenGroup = "fg-paid-a", "fg-same,fg-paid-a"
+				require.NoError(t, db.Model(second).Update("group", group).Error)
+				require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", second.Id).Update("group", group).Error)
+			}
+			c, rec := finalGroupRelayContext(t, user, token, initial, "fg-same", tokenGroup, common.GetUUID())
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, sora.CangyuanLegacy)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(videoFixtureBody))
 			c.Request.Header.Set("Content-Type", "application/json")
 			c.Request.Header.Set("Idempotency-Key", "mixed")
 			RelayTask(c)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			require.EqualValues(t, 1, posts.Load())
+			if scenario == "direct" {
+				require.Zero(t, posts.Load())
+			} else {
+				require.EqualValues(t, 1, posts.Load())
+			}
 			var task model.Task
 			require.NoError(t, db.Where("task_id = ?", gjson.Get(rec.Body.String(), "id").String()).First(&task).Error)
 			var row model.MediaDispatch
 			require.NoError(t, db.Where("task_row_id = ?", task.ID).First(&row).Error)
-			if scenario == "refused" {
+			if scenario == "refused" || scenario == "cross-group" || scenario == "direct" {
 				require.EqualValues(t, 1, backups.Load())
 				require.Equal(t, second.Id, task.ChannelId)
 				require.Equal(t, "backup-id", row.ProviderID)
+				want := 1000
+				if scenario == "cross-group" {
+					want = 2000
+				}
+				require.Equal(t, want, task.Quota)
+				require.Equal(t, group, task.Group)
+				require.Equal(t, 0.002, task.PrivateData.BillingContext.ModelPrice)
+				require.Empty(t, task.PrivateData.BillingContext.OtherRatios)
+				require.Empty(t, task.PrivateData.BillingContext.BillingMeta)
+				require.NoError(t, db.First(user, user.Id).Error)
+				require.NoError(t, db.First(token, token.Id).Error)
+				require.Equal(t, 20000-want, user.Quota)
+				require.Equal(t, 20000-want, token.RemainQuota)
+				require.Equal(t, 1, user.RequestCount)
+				require.NoError(t, model.RecoverTaskAccounting(t.Context(), 100))
+				var logs []model.Log
+				require.NoError(t, db.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Find(&logs).Error)
+				require.Len(t, logs, 1)
+				require.Equal(t, group, logs[0].Group)
+				require.Equal(t, second.Id, logs[0].ChannelId)
+				require.Equal(t, want, logs[0].Quota)
 				return
 			}
 			require.Zero(t, backups.Load())
 			require.Equal(t, first.Id, task.ChannelId)
-			require.Positive(t, task.Quota)
+			require.Equal(t, 2000, task.Quota)
+			require.Equal(t, 0.004, task.PrivateData.BillingContext.ModelPrice)
 			require.NoError(t, service.PollCangyuanVideos())
 			require.NoError(t, db.First(&task, task.ID).Error)
 			if scenario == "receipt" {

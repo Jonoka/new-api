@@ -29,9 +29,13 @@ type CangyuanRoute struct {
 }
 
 func NewCangyuanRoute(base, key, proxy string) *CangyuanRoute {
+	return videoRoute(base, key, proxy, false)
+}
+
+func videoRoute(base, key, proxy string, native bool) *CangyuanRoute {
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && (native || net.ParseIP(u.Hostname()).IsLoopback()))) ||
 		strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
 		return nil
 	}
@@ -86,12 +90,15 @@ func parseVideoReceipt(raw []byte) videoReceipt {
 	return v
 }
 
-func (r *CangyuanRoute) exchange(id string, body []byte) (videoReceipt, int, int) {
+func (r *CangyuanRoute) exchange(id string, body []byte, requestPath string) (videoReceipt, int, int) {
 	// A client disconnect must not discard an acceptance receipt.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	method, endpoint := http.MethodPost, r.base+"/v1/videos"
 	if id != "" {
+		if strings.HasPrefix(requestPath, "/v1/video/generations") {
+			endpoint = r.base + "/v1/video/generations"
+		}
 		method, endpoint = http.MethodGet, endpoint+"/"+url.PathEscape(id)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
@@ -183,7 +190,7 @@ func (r *CangyuanRoute) Submit(task *model.Task, body []byte) {
 	if task.Dispatch == nil || task.Dispatch.CreatedAt < time.Now().Unix()-60 {
 		return
 	}
-	v, code, _ := r.exchange("", body)
+	v, code, _ := r.exchange("", body, "")
 	id := v.ID
 	if id == "" && !v.refused(code) {
 		return
@@ -210,6 +217,42 @@ func ReconcileVideo(rowID int64, localID, providerID string, rejected bool, oper
 		return model.ErrTaskAccountingConflict
 	}
 	return resolveVideo(&row, providerID, operator)
+}
+
+// The root endpoint requires the same internal, public and provider identity.
+// The decision transaction records the operator and serializes against polling.
+func ConfirmVideoOutcome(rowID int64, localID, providerID, resultURL string, failed bool, operator int) error {
+	if operator <= 0 || !videoProviderID.MatchString(providerID) || failed != (resultURL == "") {
+		return model.ErrTaskAccountingConflict
+	}
+	task, err := model.GetTaskByRowID(rowID)
+	if err != nil || task.TaskID != localID || task.Platform != constant.TaskPlatformCangyuanVideo {
+		return model.ErrTaskAccountingConflict
+	}
+	decision := model.TaskTerminalDecision{
+		TaskRowID: rowID, ExpectedStatus: task.Status, Progress: "100%", StartTime: task.StartTime, FinishTime: time.Now().Unix(),
+		VideoOperator: operator, VideoProviderID: providerID, Status: model.TaskStatusFailure, Reason: "Operator verified video failure",
+	}
+	if !failed {
+		u, err := url.Parse(resultURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return model.ErrTaskAccountingConflict
+		}
+		decision.Status, decision.FinalQuota, decision.ResultURL = model.TaskStatusSuccess, task.Quota, resultURL
+		decision.Reason = "Operator verified video delivery"
+	}
+	ctx := context.Background()
+	accepted, err := model.AcceptTaskTerminalDecision(ctx, decision)
+	if err != nil || accepted.Accounting.DecisionID == "" {
+		return model.ErrTaskAccountingConflict
+	}
+	if _, err := model.ApplyTaskAccountingDecision(ctx, rowID); err != nil {
+		return err
+	}
+	if err := model.ReconcileTaskAccountingCache(ctx, rowID); err != nil {
+		return err
+	}
+	return model.DeliverPendingTaskAccountingLogs(ctx, 100)
 }
 
 func CanReadVideo(c *gin.Context, task *model.Task) bool {

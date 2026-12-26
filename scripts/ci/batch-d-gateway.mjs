@@ -25,8 +25,9 @@ const waitFor = async (check, description, timeout = 90000) => {
 };
 let videoPosts = 0;
 let crashPosts = 0;
+let mixedPosts = 0;
 let restarted = false;
-const videoRequest = async (port, id = '', name = 'video', idem = 'video-fixture', expected = 200) => {
+const videoRequest = async (port, id = '', name = 'video', idem = 'video-fixture', expected = 200, duration = 15) => {
   const response = await fetch(`http://127.0.0.1:${port}/v1/videos${id ? '/' + id : ''}`, {
     method: id ? 'GET' : 'POST',
     headers: {
@@ -34,7 +35,7 @@ const videoRequest = async (port, id = '', name = 'video', idem = 'video-fixture
       Authorization: 'Bearer sk-dwallet' + name,
       'Idempotency-Key': idem,
     },
-    body: id ? undefined : JSON.stringify({ model: 'd-wallet-' + name, prompt: name, duration: 15 }),
+    body: id ? undefined : JSON.stringify({ model: 'd-wallet-' + name, prompt: name, duration }),
     signal: AbortSignal.timeout(30000),
   });
   assert.equal(response.status, expected, 'video entry failed');
@@ -72,6 +73,14 @@ const gateway = http.createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (req.url === '/v1/videos') {
       assert.equal(req.method, 'POST');
+      if (body.prompt === 'mixed') {
+        mixedPosts++;
+        assert.equal(body.model, 'd-wallet-mixed');
+        assert.equal(mixedPosts, 1);
+        assert.equal(query("SELECT count(*) FROM task_submissions s JOIN media_dispatches d ON d.task_row_id=s.task_row_id WHERE s.model_name='d-wallet-mixed' AND s.state='active' AND s.reserved_quota=2000"), '1');
+        pending.push(res);
+        return;
+      }
       assert.equal(body.model, 'dreamina-seedance-2.0-fast@ID70376');
       assert.equal(body.duration, 15);
       if (body.prompt === 'crash') {
@@ -161,14 +170,23 @@ try {
   const crashed = JSON.parse(query("SELECT json_build_object('id',t.task_id,'row',t.id) " + unresolved));
   assert.match(crashed.id, /^task_[A-Za-z0-9]+$/);
   assert.equal(state('crash').remain, 0);
+  const mixed = [38001, 38002].map((port) => videoRequest(port, '', 'mixed').catch(() => null));
+  await waitFor(() => mixedPosts === 1, 'ordinary primary accepted after unique reservation', 10000);
+  const duplicateMixed = await Promise.race(mixed);
+  assert.ok(duplicateMixed);
+  assert.equal(duplicateMixed.status, 'queued');
+  await videoRequest(38002, '', 'mixed', 'video-fixture', 409, 5);
+  assert.equal(mixedPosts, 1);
   const abandoned = [request('restart', 0, 90000), request('restart', 1, 90000)].map((p) => p.catch(() => ({ status: 0 })));
   await waitFor(() => calls.get('restart') === 2, 'two reserved requests reached upstream', 30000);
   assert.equal(state('restart').wallet, 8000);
   assert.equal(state('restart').remain, 8000);
-  assert.equal(pending.length, 3);
+  assert.equal(pending.length, 4);
+  assert.equal(pending[1].destroyed, false, 'mixed receipt must still be withheld');
   assert.equal(pending[0].destroyed, false, 'video response must still be withheld at process exit');
   execFileSync('docker', ['kill', 'newapi-batch-d-a', 'newapi-batch-d-b']);
   assert.equal(await interrupted, 'interrupted');
+  assert.equal((await Promise.all(mixed)).filter(Boolean).length, 1);
   await Promise.all(abandoned);
   for (const response of pending) response.destroy();
   restarted = true;
@@ -193,6 +211,24 @@ try {
   assert.ok(Number.isSafeInteger(crashed.row));
   query('UPDATE media_dispatches SET created_at=created_at-180 WHERE task_row_id=' + crashed.row);
   const operator = query("SELECT id,access_token FROM users WHERE username='d-video-operator'").split('|');
+  await waitFor(() => query("SELECT count(*) FROM task_submissions WHERE model_name='d-wallet-mixed' AND state='transferred'") === '1', 'mixed delivery retained on lease expiry');
+  assert.equal((await videoRequest(38001, '', 'mixed')).id, duplicateMixed.id);
+  assert.equal(mixedPosts, 1);
+  assert.deepEqual(state('mixed'), { wallet: 10000, remain: 10000, tokenUsed: 2000, used: 2000, channelUsed: 2000, requests: 1 });
+  const mixedRow = Number(query("SELECT task_row_id FROM task_submissions WHERE model_name='d-wallet-mixed' AND state='transferred'"));
+  assert.ok(Number.isSafeInteger(mixedRow) && mixedRow > 0);
+  query('UPDATE media_dispatches SET created_at=created_at-180 WHERE task_row_id=' + mixedRow);
+  const refused = await fetch('http://127.0.0.1:38001/api/task/cangyuan/reconcile', {
+    method: 'POST', signal: AbortSignal.timeout(10000),
+    headers: { Authorization: 'Bearer ' + operator[1], 'New-Api-User': operator[0], 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task_row_id: mixedRow, task_id: duplicateMixed.id, confirmed_rejected: true }),
+  });
+  assert.equal(refused.status, 200);
+  assert.equal((await refused.json()).success, true);
+  await waitFor(() => state('mixed').remain === 12000, 'confirmed uncharged ordinary order refund');
+  assert.equal(mixedPosts, 1);
+  assert.deepEqual(state('mixed'), { wallet: 12000, remain: 12000, tokenUsed: 0, used: 0, channelUsed: 0, requests: 1 });
+  console.log('Mixed ordinary/dedicated routes: concurrent same-key winner, conflict, crash before reply, held charge and single reconciliation verified.');
   const bind = await fetch('http://127.0.0.1:38001/api/task/cangyuan/reconcile', {
     method: 'POST', signal: AbortSignal.timeout(10000),
     headers: { Authorization: 'Bearer ' + operator[1], 'New-Api-User': operator[0], 'Content-Type': 'application/json' },

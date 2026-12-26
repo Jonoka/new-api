@@ -87,6 +87,55 @@ func TestTaskAccountingMediaDispatchCrossDatabase(t *testing.T) {
 			var count int64
 			require.NoError(t, db.Model(&Task{}).Where("user_id = ?", user.Id).Count(&count).Error)
 			require.EqualValues(t, 2, count)
+			t.Run("mixed-crash", func(t *testing.T) {
+				checkVideoCrashRecovery(t, db, user, token, channel)
+			})
 		})
 	}
+}
+
+func checkVideoCrashRecovery(t *testing.T, db *gorm.DB, user *User, token *Token, channel *Channel) {
+	request := GroupReservationRequest{
+		Source: GroupReservationWallet, UserId: user.Id, TokenId: token.Id, TokenKey: token.Key,
+		TargetReserved: 200, ModelName: "mixed", SubmissionID: common.GetUUID(),
+		SubmissionLeaseToken: common.GetUUID(), SubmissionOperationID: common.GetUUID(),
+	}
+	_, err := ReconcileGroupReservation(request)
+	require.NoError(t, err)
+	task := &Task{
+		TaskID: GenerateTaskID(), UserId: user.Id, ChannelId: channel.Id, Group: "paid", Quota: 200,
+		Platform: constant.TaskPlatformCangyuanVideo, Status: TaskStatusSubmitted,
+		PrivateData: TaskPrivateData{BillingSource: TaskAccountingFundingWallet, TokenId: token.Id, TaskProtocol: TaskProtocolSoraVideoPending,
+			PendingVideoLog: &TaskAccountingLogFacts{UserID: user.Id, ModelName: "mixed"}},
+		Dispatch: &MediaDispatch{KeyHash: common.GetUUID(), BodyHash: "body", RouteHash: "route"},
+	}
+	require.NoError(t, StageVideoSubmission(task, request.SubmissionID, request.SubmissionLeaseToken))
+	require.Error(t, StageVideoSubmission(task, request.SubmissionID, request.SubmissionLeaseToken))
+	require.NoError(t, db.Model(&TaskSubmission{}).Where("submission_id = ?", request.SubmissionID).Update("lease_expires_at", 1).Error)
+	for range 2 {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			_, _, err := releaseExpiredTaskSubmissionTx(tx, request.SubmissionID)
+			return err
+		}))
+	}
+	var owner TaskSubmission
+	require.NoError(t, db.Where("submission_id = ?", request.SubmissionID).First(&owner).Error)
+	require.Equal(t, TaskSubmissionStateTransferred, owner.State)
+	require.Equal(t, 200, owner.AcceptedQuota)
+	recovered, err := GetTaskByRowID(task.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, TaskStatusQueued, recovered.Status)
+	require.Nil(t, recovered.PrivateData.PendingVideoLog)
+	row, err := FindMediaDispatch(task.Dispatch.KeyHash)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Empty(t, row.ProviderID)
+	require.Zero(t, row.NextPoll)
+	wallet, remaining, used := readGroupReservationBalances(t, db, user.Id, token.Id)
+	require.Equal(t, 1500, wallet)
+	require.Equal(t, 1500, remaining)
+	require.Equal(t, 500, used)
+	var events int64
+	require.NoError(t, db.Model(&TaskAccountingEvent{}).Where("task_row_id = ?", task.ID).Count(&events).Error)
+	require.EqualValues(t, 1, events)
 }

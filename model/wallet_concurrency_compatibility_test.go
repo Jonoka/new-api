@@ -26,6 +26,7 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 		{"trust", 6000000, 6000000}, {"refund", 12000, 12000}, {"restart", 12000, 12000},
 		{"cache", 12000, 12000}, {"video", 12000, 12000},
 		{"crash", 12000, 2000}, {"sora", 12000, 12000},
+		{"mixed", 12000, 12000},
 	} {
 		name := "d-wallet-" + fixture.name
 		user := &User{Username: name, Password: "ci-only", Quota: fixture.wallet,
@@ -52,6 +53,14 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 			channel.Type = constant.ChannelTypeSora
 		}
 		require.NoError(t, channel.Insert())
+		if fixture.name == "mixed" {
+			backup := &Channel{Name: "mixed-backup", Type: constant.ChannelTypeSora, Key: channel.Key,
+				Status: common.ChannelStatusEnabled, BaseURL: channel.BaseURL, Group: channel.Group, Models: name,
+				Weight: channel.Weight, Priority: common.GetPointer(int64(1)), AutoBan: channel.AutoBan,
+				ModelMapping: common.GetPointer(`{"d-wallet-mixed":"dreamina-seedance-2.0-fast@ID70376"}`)}
+			backup.SetOtherSettings(dto.ChannelOtherSettings{CangyuanVideoEnabled: true})
+			require.NoError(t, backup.Insert())
+		}
 		if fixture.name == "sora" {
 			legacy := Task{UserId: user.Id, ChannelId: channel.Id, TaskID: "task_legacy_video", Group: "default",
 				Platform: constant.TaskPlatform(fmt.Sprint(channel.Type)), Status: TaskStatusSuccess, Progress: "100%"}

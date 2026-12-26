@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -50,29 +51,22 @@ func pollCangyuanVideo(row model.MediaDispatch) error {
 		_, err := RefundTaskQuota(context.Background(), task, task.Status, "Video submission rejected")
 		return err
 	}
-	expectedType := constant.ChannelTypeSora
-	if task.PrivateData.TaskProtocol == model.TaskProtocolOpenAIVideoPending {
-		expectedType = constant.ChannelTypeOpenAI
-	}
 	ch, err := model.GetChannelById(task.ChannelId, true)
-	if err != nil || ch.Type != expectedType || ch.ChannelInfo.IsMultiKey || !videoProviderID.MatchString(row.ProviderID) {
+	if err != nil {
 		return deferVideoPoll(&row, 0)
 	}
-	// GetSetting repairs malformed configuration by writing the channel.
-	// A read-only status poll must instead wait for the operator to fix it.
-	var settings dto.ChannelSettings
-	if ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &settings) != nil {
+	route := frozenVideoRoute(task, &row, ch)
+	if route == nil {
 		return deferVideoPoll(&row, 0)
 	}
-	route := NewCangyuanRoute(ch.GetBaseURL(), ch.Key, settings.Proxy)
-	if route == nil || route.Fingerprint() != row.RouteHash {
-		return deferVideoPoll(&row, 0)
-	}
-	v, code, retryAfter := route.exchange(row.ProviderID, nil)
+	v, code, retryAfter := route.exchange(row.ProviderID, nil, task.PrivateData.RequestPath)
 	if code != http.StatusOK || v.ID != row.ProviderID {
 		return deferVideoPoll(&row, retryAfter)
 	}
 	previous := task.Status
+	if task.IsNativeVideoDispatch() {
+		v.Status = model.TaskStatus(taskcommon.SoraStatus(v.Status)).ToVideoStatus()
+	}
 	switch v.Status {
 	case "queued", "in_progress":
 		if v.Status == "in_progress" && previous == model.TaskStatusQueued {
@@ -91,7 +85,9 @@ func pollCangyuanVideo(row model.MediaDispatch) error {
 	case "completed":
 		link := v.VideoURL
 		u, err := url.Parse(link)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		if task.IsNativeVideoDispatch() {
+			link = taskcommon.BuildProxyURL(task.TaskID)
+		} else if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 			return deferVideoPoll(&row, 0)
 		}
 		task.Status = model.TaskStatusSuccess
@@ -110,6 +106,49 @@ func pollCangyuanVideo(row model.MediaDispatch) error {
 	default:
 		return deferVideoPoll(&row, retryAfter)
 	}
+}
+
+// Resolve only the current copy of the exact original credential. Never rotate
+// to an alternative key or write back a malformed channel setting on a read.
+func frozenVideoRoute(task *model.Task, row *model.MediaDispatch, ch *model.Channel) *CangyuanRoute {
+	native := task.IsNativeVideoDispatch()
+	expectedType := constant.ChannelTypeSora
+	if task.PrivateData.TaskProtocol == model.TaskProtocolOpenAIVideoPending {
+		expectedType = constant.ChannelTypeOpenAI
+	}
+	if task.ChannelId != ch.Id || ch.Type != expectedType || (!native && ch.ChannelInfo.IsMultiKey) || !videoProviderID.MatchString(row.ProviderID) {
+		return nil
+	}
+	var settings dto.ChannelSettings
+	if ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &settings) != nil {
+		return nil
+	}
+	keys := []string{ch.Key}
+	if ch.ChannelInfo.IsMultiKey {
+		keys = ch.GetKeys()
+	}
+	for i, key := range keys {
+		if status, exists := ch.ChannelInfo.MultiKeyStatusList[i]; ch.ChannelInfo.IsMultiKey && exists && status != common.ChannelStatusEnabled {
+			continue
+		}
+		route := videoRoute(ch.GetBaseURL(), key, settings.Proxy, native)
+		if route != nil && route.Fingerprint() == row.RouteHash {
+			return route
+		}
+	}
+	return nil
+}
+
+func NativeVideoContent(task *model.Task, ch *model.Channel) (endpoint, key, proxy string, err error) {
+	var row model.MediaDispatch
+	if !task.IsNativeVideoDispatch() || task.Status != model.TaskStatusSuccess || model.DB.Where("task_row_id = ?", task.ID).First(&row).Error != nil {
+		return "", "", "", model.ErrTaskAccountingConflict
+	}
+	route := frozenVideoRoute(task, &row, ch)
+	if route == nil {
+		return "", "", "", model.ErrTaskAccountingConflict
+	}
+	return route.base + "/v1/videos/" + url.PathEscape(row.ProviderID) + "/content", route.key, route.proxy, nil
 }
 
 func deferVideoPoll(row *model.MediaDispatch, retryAfter int) error {

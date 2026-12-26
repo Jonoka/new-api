@@ -11,6 +11,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAsyncTaskCangyuanNativeHTTPRoute(t *testing.T) {
+	const base = "http://gateway.example:8080"
+	ch := &model.Channel{Id: 10, Type: constant.ChannelTypeSora, BaseURL: common.GetPointer(base), Key: "alternate\nselected",
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+	task := &model.Task{ChannelId: ch.Id, Platform: constant.TaskPlatformCangyuanVideo}
+	row := &model.MediaDispatch{ProviderID: "order", RouteHash: (&CangyuanRoute{base, "selected", ""}).Fingerprint()}
+	require.Nil(t, NewCangyuanRoute(base, "selected", ""))
+	require.Nil(t, frozenVideoRoute(task, row, ch))
+	task.PrivateData.TaskProtocol = model.TaskProtocolSoraVideoPending
+	require.NotNil(t, frozenVideoRoute(task, row, ch))
+	ch.ChannelInfo.MultiKeyStatusList = map[int]int{1: common.ChannelStatusManuallyDisabled}
+	require.Nil(t, frozenVideoRoute(task, row, ch))
+	ch.Key = "selected\nalternate"
+	require.NotNil(t, frozenVideoRoute(task, row, ch))
+	ch.BaseURL = common.GetPointer("http://other.example")
+	require.Nil(t, frozenVideoRoute(task, row, ch))
+}
+
+func TestAsyncTaskCangyuanHeterogeneousReceipt(t *testing.T) {
+	id, refused := VideoAcknowledgement([]byte(`{"task_id":"order","status":504,"data":{}}`), 504)
+	require.Equal(t, "order", id)
+	require.False(t, refused)
+	failed := parseVideoReceipt([]byte(`{"id":"order","status":"failed","data":{}}`))
+	require.Equal(t, "failed", failed.Status)
+	require.Equal(t, "order", failed.ID)
+	conflict := parseVideoReceipt([]byte(`{"task_id":"order","id":"mismatch","status":"failed"}`))
+	require.Empty(t, conflict.ID)
+	require.False(t, conflict.refused(429))
+}
+
 func TestAsyncTaskCangyuanSubscriptionRefund(t *testing.T) {
 	require.NoError(t, model.DB.AutoMigrate(&model.MediaDispatch{}))
 	for _, scenario := range []string{"same-period", "legacy-null-epoch", "late-failure", "late-rejection"} {

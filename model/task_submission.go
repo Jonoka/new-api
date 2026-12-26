@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 
 	"gorm.io/gorm"
 )
@@ -674,6 +675,22 @@ func releaseTaskSubmissionTx(tx *gorm.DB, submissionID string, expiredOnly bool,
 		}
 		if ownerCount != 0 {
 			return nil, false, errors.New("expired task submission already has task accounting ownership")
+		}
+		var task Task
+		if err := tx.First(&task, *submission.TaskRowID).Error; err != nil {
+			return nil, false, err
+		}
+		if task.Platform == constant.TaskPlatformCangyuanVideo {
+			var dispatch MediaDispatch
+			if err := tx.Where("task_row_id = ?", task.ID).First(&dispatch).Error; err != nil {
+				return nil, false, err
+			}
+			if !dispatch.Rejected {
+				return &submission, false, transferVideoSubmissionTx(tx, &submission, &task)
+			}
+			if err := tx.Model(&task).Update("quota", 0).Error; err != nil {
+				return nil, false, err
+			}
 		}
 	}
 	if submission.ReservedQuota > 0 {

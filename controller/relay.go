@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -1091,11 +1092,21 @@ func RelayTask(c *gin.Context) {
 			return
 		}
 
+		if relayInfo.TaskSubmissionTaskRowID > 0 && channel.Type != constant.ChannelTypeSora && channel.Type != constant.ChannelTypeOpenAI {
+			taskErr = videoError(409, "unsupported_video_fallback")
+			break
+		}
 		result, taskErr = relay.RelayTaskSubmit(c, relayInfo)
 		if taskErr == nil {
+			if result.ManagedVideo != nil {
+				service.AttachChannelMetricUsageAfterSettlement(c, service.ChannelMetricUsage{}, result.Quota, nil)
+				service.FinishChannelMetricAttempt(c, relayInfo, nil, false, "")
+				c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(result.ManagedVideo))
+				return
+			}
 			if result.Platform == constant.TaskPlatformCangyuanVideo {
 				raw, readErr := bodyStorage.Bytes()
-				key := videoKeyHash(c)
+				key := service.VideoKeyHash(c)
 				if readErr != nil {
 					// Retain the order even if the request can no longer be replayed.
 					key = ""
@@ -1103,6 +1114,21 @@ func RelayTask(c *gin.Context) {
 				pendingDispatch = service.PendingSoraDispatch(relayInfo, key, raw, result.UpstreamTaskID)
 			}
 			break
+		}
+		if relayInfo.TaskSubmissionTaskRowID == 0 && service.VideoKeyHash(c) != "" &&
+			(channel.Type == constant.ChannelTypeSora || channel.Type == constant.ChannelTypeOpenAI) {
+			if winner, lookupErr := existingVideo(c); winner != nil {
+				service.FinishChannelMetricAttempt(c, relayInfo, nil, false, "")
+				c.Data(http.StatusOK, "application/json", service.CangyuanVideoResponse(winner))
+				return
+			} else if lookupErr != nil {
+				taskErr = lookupErr
+				break
+			}
+			if taskErr.Code == "video_claim_failed" {
+				taskErr = videoError(503, "video_claim_failed")
+				break
+			}
 		}
 		capture.buf.Reset()
 		capture.statusCode = 0
@@ -1169,9 +1195,7 @@ func RelayTask(c *gin.Context) {
 		task.Action = relayInfo.Action
 		if pendingDispatch != nil {
 			task.Dispatch = pendingDispatch
-			if relayInfo.ChannelType == constant.ChannelTypeOpenAI {
-				task.PrivateData.TaskProtocol = model.TaskProtocolOpenAIVideoPending
-			}
+			task.PrivateData.TaskProtocol = service.NativeVideoProtocol(relayInfo.ChannelType)
 			task.Status = model.TaskStatusQueued
 			task.PrivateData.UpstreamTaskID = ""
 			task.Properties.UpstreamModelName = ""
@@ -1242,7 +1266,8 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 		return true
 	}
 	if taskErr.StatusCode == 307 {
-		return true
+		info, _ := common.GetContextKeyType[*relaycommon.RelayInfo](c, constant.ContextKeyRelayInfo)
+		return !relaychannel.IsNativeVideoSubmit(info)
 	}
 	if taskErr.StatusCode/100 == 5 {
 		// 超时不重试
