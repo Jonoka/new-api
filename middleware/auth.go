@@ -435,6 +435,14 @@ func TokenAuth() func(c *gin.Context) {
 // Exhausted credentials may only retrieve an existing video. Never call the
 // rest of the chain on a lookup miss without a valid spending credential.
 func TokenAuthWithVideoLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
+	return tokenAuthWithLookup(lookup, false)
+}
+
+func TokenAuthWithAudioLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
+	return tokenAuthWithLookup(lookup, true)
+}
+
+func tokenAuthWithLookup(lookup gin.HandlerFunc, audio bool) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		if c.Request.Header.Get("Sec-WebSocket-Protocol") != "" {
@@ -494,6 +502,11 @@ func TokenAuthWithVideoLookup(lookup gin.HandlerFunc) func(c *gin.Context) {
 		videoLookup := lookup != nil && ((c.Request.Method == http.MethodGet && (c.FullPath() == "/v1/videos/:task_id" || c.FullPath() == "/v1/video/generations/:task_id" || c.FullPath() == "/v1/videos/:task_id/content")) ||
 			(c.Request.Method == http.MethodPost && c.GetHeader("Idempotency-Key") != "" &&
 				(c.FullPath() == "/v1/videos" || c.FullPath() == "/v1/video/generations" || c.FullPath() == "/v1/videos/:video_id/remix")))
+		if audio {
+			videoLookup = lookup != nil && ((c.Request.Method == http.MethodGet && c.FullPath() == "/v1/audio/tasks/:task_id") ||
+				(c.Request.Method == http.MethodPost && c.GetHeader("Idempotency-Key") != "" &&
+					(c.FullPath() == "/v1/audio/speech" || c.FullPath() == "/v1/audio/transcriptions")))
+		}
 		if videoLookup {
 			validate = model.ValidateVideoLookupToken
 		}

@@ -44,11 +44,18 @@ func TestAsyncTaskCangyuanHeterogeneousReceipt(t *testing.T) {
 func TestAsyncTaskCangyuanSubscriptionRefund(t *testing.T) {
 	require.NoError(t, model.DB.AutoMigrate(&model.MediaDispatch{}))
 	for _, scenario := range []string{"same-period", "legacy-null-epoch", "late-failure", "late-rejection"} {
-		t.Run(scenario, func(t *testing.T) { checkVideoSubscriptionRefund(t, scenario) })
+		t.Run(scenario, func(t *testing.T) { checkMediaSubscriptionRefund(t, scenario, constant.TaskPlatformCangyuanVideo) })
 	}
 }
 
-func checkVideoSubscriptionRefund(t *testing.T, scenario string) {
+func TestCangyuanAudioSubscription(t *testing.T) {
+	require.NoError(t, model.DB.AutoMigrate(&model.MediaDispatch{}, &model.AudioTaskResult{}))
+	for _, scenario := range []string{"same-period", "late-failure", "late-rejection"} {
+		t.Run(scenario, func(t *testing.T) { checkMediaSubscriptionRefund(t, scenario, constant.TaskPlatformCangyuanAudio) })
+	}
+}
+
+func checkMediaSubscriptionRefund(t *testing.T, scenario string, platform constant.TaskPlatform) {
 	user, token, info, task := prepareTaskHandoff(t)
 	plan := &model.SubscriptionPlan{
 		Title: "video subscription", DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1,
@@ -61,7 +68,7 @@ func checkVideoSubscriptionRefund(t *testing.T, scenario string) {
 	require.NoError(t, model.DB.Create(sub).Error)
 	c := groupBillingContext(t)
 	info.UserSetting.BillingPreference = "subscription_only"
-	task.Platform = constant.TaskPlatformCangyuanVideo
+	task.Platform = platform
 	task.Dispatch = &model.MediaDispatch{KeyHash: common.GetUUID(), BodyHash: "mock", RouteHash: "mock"}
 	require.Nil(t, ReconcileBillingReservation(c, 300, info))
 	require.NoError(t, HandoffTaskBilling(c, info, task, "", 300))
@@ -88,8 +95,14 @@ func checkVideoSubscriptionRefund(t *testing.T, scenario string) {
 	}
 	if scenario == "late-rejection" {
 		require.NoError(t, model.DB.Model(task.Dispatch).Update("created_at", time.Now().Unix()-180).Error)
-		require.NoError(t, ReconcileVideo(task.ID, task.TaskID, "", true, 1))
-		require.NoError(t, PollCangyuanVideos())
+		if platform == constant.TaskPlatformCangyuanAudio {
+			require.Error(t, ReconcileVideo(task.ID, task.TaskID, "", true, 1))
+			require.NoError(t, ReconcileAudio(task.ID, task.TaskID, "", true, 1))
+			require.NoError(t, PollCangyuanAudio())
+		} else {
+			require.NoError(t, ReconcileVideo(task.ID, task.TaskID, "", true, 1))
+			require.NoError(t, PollCangyuanVideos())
+		}
 		require.NoError(t, model.DB.First(task, task.ID).Error)
 		require.EqualValues(t, model.TaskStatusFailure, task.Status)
 	}

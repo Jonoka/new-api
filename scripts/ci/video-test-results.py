@@ -5,6 +5,7 @@ import re
 import sys
 
 required = {
+    "TestCangyuanAudioSynchronousReplay",
     "TestCangyuanVideoContract",
     "TestAsyncTaskCangyuanLifecycle",
     "TestAsyncTaskCangyuanExhaustedToken",
@@ -17,6 +18,8 @@ required = {
     "TestDoTaskApiRequestPreservesNativeBodyFactory",
 }
 for suite, cases in {
+    "TestCangyuanAudioDecision": ["sqlite", "mysql", "postgres"],
+    "TestCangyuanAudioSubscription": ["same-period", "late-failure", "late-rejection"],
     "TestTaskAccountingMediaDispatchCrossDatabase": ["sqlite", "mysql", "postgres"],
     "TestAsyncTaskCangyuanSubscriptionRefund": ["same-period", "legacy-null-epoch", "late-failure", "late-rejection"],
     "TestAsyncTaskCangyuanOptInScope": ["ordinary-sora", "openai"],

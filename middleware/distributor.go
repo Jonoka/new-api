@@ -632,7 +632,12 @@ func SetupContextForSelectedChannelWithPreferredMultiKeyIndex(c *gin.Context, ch
 	common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
-	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, channel.GetOtherSettings())
+	other := channel.GetOtherSettings()
+	if other.CangyuanAudioEnabled && (channel.Type != constant.ChannelTypeOpenAI || c.Request.Method != http.MethodPost ||
+		(c.Request.URL.Path != "/v1/audio/speech" && c.Request.URL.Path != "/v1/audio/transcriptions")) {
+		return types.NewError(errors.New("dedicated audio channel"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+	}
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, other)
 	paramOverride := channel.GetParamOverride()
 	headerOverride := channel.GetHeaderOverride()
 	if mergedParam, applied := service.ApplyChannelAffinityOverrideTemplate(c, paramOverride); applied {

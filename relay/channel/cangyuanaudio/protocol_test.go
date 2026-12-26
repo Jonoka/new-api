@@ -32,7 +32,8 @@ func syntheticClient(t *testing.T, handler http.HandlerFunc) *Client {
 	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
-	t.Cleanup(client.http.CloseIdleConnections)
+	client.api = client.http
+	t.Cleanup(client.Close)
 	return client
 }
 
@@ -115,6 +116,14 @@ func TestMuseSpeechSubmitTimeoutPollAndFetch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "audio/wav", result.Header.Get("Content-Type"))
 	require.Equal(t, silence(), result.Body)
+	stored, err := client.VerifiedResult(ctx, s, "task_local")
+	require.NoError(t, err)
+	local, err := LocalResponse(order.Delivery, "task_local", "completed", stored, 0)
+	require.NoError(t, err)
+	require.Equal(t, silence(), local.Body)
+	require.Equal(t, "audio/wav", local.Header.Get("Content-Type"))
+	_, err = LocalResponse(order.Delivery, "task_other", "completed", stored, 0)
+	require.ErrorIs(t, err, ErrArtifact)
 	s.delivery.Async = true
 	result, err = client.Render(ctx, s, "task_local", false)
 	require.NoError(t, err)
@@ -194,6 +203,11 @@ func TestMuseMultipartTranscription(t *testing.T) {
 			result, err := client.Render(ctx, s, "task_1", false)
 			require.NoError(t, err)
 			body := string(result.Body)
+			stored, err := client.VerifiedResult(ctx, s, "task_1")
+			require.NoError(t, err)
+			local, err := LocalResponse(order.Delivery, "task_1", "completed", stored, 0)
+			require.NoError(t, err)
+			require.Equal(t, result.Body, local.Body)
 			require.NotContains(t, body, "private")
 			require.NotContains(t, body, "asr-1")
 			switch format {

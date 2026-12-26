@@ -75,7 +75,8 @@ func TestMuseFailureAndAmbiguity(t *testing.T) {
 		{200, "", `{"object":"audio.task","type":"transcription","id":"remote","status":"queued"}`, "", ErrUncertain},
 		{200, "", `{"object":"audio.task","type":"speech","id":"remote","status":"completed","data":[]}`, "remote", ErrArtifact},
 		{200, "", `{"object":"audio.task","type":"speech","id":"remote","status":"unknown"}`, "remote", ErrUncertain},
-		{429, "", `{"error":{"message":"private diagnostic"}}`, "", ErrUncertain},
+		{429, "", `{"error":{"message":"private diagnostic"}}`, "", ErrRejected},
+		{429, "", `{}`, "", ErrUncertain},
 		{200, "", strings.Repeat(" ", maxReceipt+1), "", ErrUncertain},
 	} {
 		resp := &http.Response{Header: http.Header{}, StatusCode: test.code, Body: io.NopCloser(strings.NewReader(test.body))}

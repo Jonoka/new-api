@@ -30,19 +30,23 @@ type Client struct {
 	key         string
 	resultHosts map[string]bool
 	http        *http.Client
+	api         *http.Client
 }
 
 // NewClient takes the dedicated channel origin and an operator-supplied list
 // of exact artifact hostnames. Use a separate request without auth for each URL.
 func NewClient(origin, key string, resultHosts []string) (*Client, error) {
 	u, err := url.Parse(origin)
-	if err != nil || !secureOrigin(u) || (u.Path != "" && u.Path != "/") || u.RawPath != "" ||
+	if err != nil || !secureHost(u) || (u.Path != "" && u.Path != "/") || u.RawPath != "" ||
 		u.RawQuery != "" || u.ForceQuery || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
 		return nil, ErrRequest
 	}
 	hosts := make(map[string]bool)
 	for _, host := range resultHosts {
-		hosts[strings.ToLower(host)] = true
+		host = strings.ToLower(strings.TrimSpace(host))
+		if host != "" {
+			hosts[host] = true
+		}
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: publicAddress}
 	client := &http.Client{
@@ -56,13 +60,27 @@ func NewClient(origin, key string, resultHosts []string) (*Client, error) {
 		Timeout:       60 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &Client{origin: "https://" + u.Host, key: key, resultHosts: hosts, http: client}, nil
+	// Only the explicitly configured channel origin can use an administrator's
+	// private network. Provider-supplied results always use the public dialer.
+	apiTransport := client.Transport.(*http.Transport).Clone()
+	apiTransport.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	api := &http.Client{Transport: apiTransport, Timeout: client.Timeout, CheckRedirect: client.CheckRedirect}
+	return &Client{origin: "https://" + u.Host, key: key, resultHosts: hosts, http: client, api: api}, nil
 }
 
 func secureOrigin(u *url.URL) bool {
+	return secureHost(u) && (u.Host == u.Hostname() || u.Port() == "443")
+}
+
+func secureHost(u *url.URL) bool {
 	return u.Scheme == "https" && u.User == nil && u.Fragment == "" &&
 		u.Hostname() != "" && net.ParseIP(u.Hostname()) == nil &&
-		!strings.ContainsAny(u.Hostname(), "%:") && (u.Host == u.Hostname() || u.Port() == "443")
+		!strings.ContainsAny(u.Hostname(), "%:")
+}
+
+func (c *Client) Close() {
+	c.api.CloseIdleConnections()
+	c.http.CloseIdleConnections()
 }
 
 // Check the actual socket destination after DNS resolution, before connect.
@@ -83,10 +101,14 @@ func (c *Client) Submit(ctx context.Context, order *Order) (Snapshot, error) {
 }
 
 func (c *Client) Poll(ctx context.Context, delivery Delivery, id string) (Snapshot, error) {
-	if !taskID.MatchString(id) {
+	if !ValidProviderID(id) {
 		return Snapshot{}, ErrRequest
 	}
 	return c.exchange(ctx, http.MethodGet, "/v1/audio/tasks/"+id, "", nil, delivery, id)
+}
+
+func ValidProviderID(id string) bool {
+	return len(id) <= 191 && taskID.MatchString(id)
 }
 
 func (c *Client) exchange(ctx context.Context, method, path, contentType string, body io.Reader, delivery Delivery, id string) (Snapshot, error) {
@@ -98,7 +120,8 @@ func (c *Client) exchange(ctx context.Context, method, path, contentType string,
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := c.http.Do(req)
+	req.GetBody = nil
+	resp, err := c.api.Do(req)
 	if err != nil {
 		return Snapshot{ProviderID: id}, ErrUncertain
 	}
@@ -141,7 +164,7 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 		snapshot.RetryAfter = time.Duration(min(seconds, 3600)) * time.Second
 	}
 	headerID := resp.Header.Get("X-Cangyuan-Task-Id")
-	if headerID != "" && (!taskID.MatchString(headerID) || len(resp.Header.Values("X-Cangyuan-Task-Id")) != 1 ||
+	if headerID != "" && (!ValidProviderID(headerID) || len(resp.Header.Values("X-Cangyuan-Task-Id")) != 1 ||
 		(expected != "" && headerID != expected)) {
 		return snapshot, ErrUncertain
 	}
@@ -163,7 +186,7 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 	// An error querying an existing task cannot reject the original order.
 	if expected == "" && headerID == "" && result.ID == "" && result.Object == "" && result.Status == "" {
 		switch resp.StatusCode {
-		case 400, 401, 403, 413, 415, 422:
+		case 400, 401, 403, 413, 415, 422, 429:
 			var rejection struct {
 				Message string `json:"message"`
 			}
@@ -172,7 +195,7 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 			}
 		}
 	}
-	if !taskID.MatchString(result.ID) || (headerID != "" && headerID != result.ID) || (expected != "" && result.ID != expected) {
+	if !ValidProviderID(result.ID) || (headerID != "" && headerID != result.ID) || (expected != "" && result.ID != expected) {
 		return Snapshot{ProviderID: expected}, ErrUncertain
 	}
 	if result.Object != "audio.task" || result.Type != delivery.Type ||

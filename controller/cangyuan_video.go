@@ -181,6 +181,7 @@ func ReconcileCangyuanVideo(c *gin.Context) {
 		return
 	}
 	var input struct {
+		Audio      bool   `json:"audio"`
 		RowID      int64  `json:"task_row_id"`
 		LocalID    string `json:"task_id"`
 		ProviderID string `json:"provider_id"`
@@ -191,6 +192,12 @@ func ReconcileCangyuanVideo(c *gin.Context) {
 	err := common.DecodeJson(c.Request.Body, &input)
 	if err == nil {
 		switch {
+		case input.Audio:
+			if input.Failed || input.ResultURL != "" {
+				err = model.ErrTaskAccountingConflict
+			} else {
+				err = service.ReconcileAudio(input.RowID, input.LocalID, input.ProviderID, input.Rejected, c.GetInt("id"))
+			}
 		case input.Rejected && (input.Failed || input.ResultURL != ""):
 			err = model.ErrTaskAccountingConflict
 		case input.Failed || input.ResultURL != "":
@@ -200,7 +207,7 @@ func ReconcileCangyuanVideo(c *gin.Context) {
 		}
 	}
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Video reconciliation conflict"})
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Media reconciliation conflict"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true})

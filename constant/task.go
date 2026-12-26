@@ -6,6 +6,7 @@ const (
 	TaskPlatformSuno          TaskPlatform = "suno"
 	TaskPlatformMidjourney                 = "mj"
 	TaskPlatformCangyuanVideo TaskPlatform = "cangyuan_video"
+	TaskPlatformCangyuanAudio TaskPlatform = "cangyuan_audio"
 	TaskPlatformCanvasImage                = "canvas_image"
 	TaskPlatformImage                      = "image"
 )

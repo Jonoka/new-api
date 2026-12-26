@@ -206,11 +206,15 @@ func (r *CangyuanRoute) Submit(task *model.Task, body []byte, info *relaycommon.
 }
 
 func ReconcileVideo(rowID int64, localID, providerID string, rejected bool, operator int) error {
+	return reconcileMedia(constant.TaskPlatformCangyuanVideo, rowID, localID, providerID, rejected, operator)
+}
+
+func reconcileMedia(platform constant.TaskPlatform, rowID int64, localID, providerID string, rejected bool, operator int) error {
 	if operator <= 0 || rowID <= 0 || rejected != (providerID == "") {
 		return model.ErrTaskAccountingConflict
 	}
 	task, err := model.GetTaskByRowID(rowID)
-	if err != nil || task.TaskID != localID || task.Platform != constant.TaskPlatformCangyuanVideo || task.Status != model.TaskStatusQueued {
+	if err != nil || task.TaskID != localID || task.Platform != platform || task.Status != model.TaskStatusQueued {
 		return model.ErrTaskAccountingConflict
 	}
 	var row model.MediaDispatch

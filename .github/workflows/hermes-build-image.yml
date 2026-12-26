@@ -116,7 +116,7 @@ jobs:
       - name: Check mapped GPT-6, Codex tools and native Gemini routes
         run: go test ./relay ./router ./relay/channel/openai ./relay/channel/codex ./service/openaicompat -run 'GPT6|CustomTool|CountTokens' -count=1 -v
 
-      - name: Check video validation, durable admission and polling
+      - name: Check Muse and video durable admission, three databases and polling
         env:
           NEW_API_TEST_POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/newapi_test_ci?sslmode=disable
           NEW_API_TEST_MYSQL_DSN: root:mysql_ci_only@tcp(127.0.0.1:3306)/newapi_test_ci?charset=utf8mb4&parseTime=True&loc=Local
@@ -281,7 +281,7 @@ jobs:
           NEW_API_TEST_COMPATIBILITY_DSN: postgres://postgres:postgres@localhost:5432/newapi_candidate_smoke?sslmode=disable
         run: go test ./model -run '^TestWalletConcurrencyCompatibilitySeed$' -count=1
 
-      - name: Rehearse D multi-process admission and restart
+      - name: Rehearse Muse and D with Redis, two replicas, restart and production rollback
         env:
           CANDIDATE_IMAGE: ghcr.io/${{ github.repository }}@${{ steps.image.outputs.digest }}
           PREVIOUS_IMAGE: ghcr.io/jonoka/new-api@sha256:7fb3ebb45298b502c4c3c232bb632346f01410ce7ad9a6b46452b4c4384693ec

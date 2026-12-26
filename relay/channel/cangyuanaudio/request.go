@@ -4,8 +4,10 @@ package cangyuanaudio
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"mime"
@@ -39,6 +41,7 @@ type Delivery struct {
 
 type Order struct {
 	Delivery
+	BodyHash    string
 	path        string
 	contentType string
 	body        []byte
@@ -110,7 +113,7 @@ func parseSpeech(body io.Reader, publicModel, mappedModel string) (*Order, error
 	if err != nil {
 		return nil, ErrRequest
 	}
-	return &Order{Delivery: delivery, path: speechPath, contentType: "application/json", body: payload}, nil
+	return &Order{Delivery: delivery, BodyHash: fmt.Sprintf("%x", sha256.Sum256(raw)), path: speechPath, contentType: "application/json", body: payload}, nil
 }
 
 func parseTranscription(body io.Reader, boundary, publicModel, mappedModel string) (*Order, error) {
@@ -174,6 +177,16 @@ func parseTranscription(body io.Reader, boundary, publicModel, mappedModel strin
 	if delivery.Format == "" {
 		delivery.Format = "json"
 	}
+	// Bind the original model, delivery options, format and file bytes, independently
+	// of random multipart boundaries, field ordering or the generated filename.
+	canonical, err := common.Marshal(fields)
+	if err != nil {
+		return nil, ErrRequest
+	}
+	digest := sha256.New()
+	digest.Write(canonical)
+	fmt.Fprintf(digest, "\x00%s\x00", extension)
+	digest.Write(file)
 	fields["model"], fields["async"] = mappedModel, "true"
 	var payload bytes.Buffer
 	writer := multipart.NewWriter(&payload)
@@ -192,5 +205,5 @@ func parseTranscription(body io.Reader, boundary, publicModel, mappedModel strin
 	if _, err = part.Write(file); err != nil || writer.Close() != nil {
 		return nil, ErrRequest
 	}
-	return &Order{Delivery: delivery, path: transcriptionPath, contentType: writer.FormDataContentType(), body: payload.Bytes()}, nil
+	return &Order{Delivery: delivery, BodyHash: fmt.Sprintf("%x", digest.Sum(nil)), path: transcriptionPath, contentType: writer.FormDataContentType(), body: payload.Bytes()}, nil
 }

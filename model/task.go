@@ -101,6 +101,8 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
+	AudioFormat     string                  `json:"audio_format,omitempty"`
+	AudioAsync      bool                    `json:"audio_async,omitempty"`
 	NativeRouteHash string                  `json:"native_route_hash,omitempty"`
 	PendingVideoLog *TaskAccountingLogFacts `json:"pending_video_log,omitempty"`
 	Key             string                  `json:"key,omitempty"`
@@ -330,7 +332,7 @@ func getTimedOutUnfinishedTasks(cutoffUnix int64, limit int, platforms []constan
 	query := DB.Where("progress != ?", "100%").
 		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
 		Where("NOT EXISTS (?)", DB.Model(&TaskAccounting{}).Select("1").Where("task_row_id = tasks.id AND decision_id <> ?", "")).
-		Where("platform <> ?", constant.TaskPlatformCangyuanVideo).
+		Where("platform NOT IN ?", []constant.TaskPlatform{constant.TaskPlatformCangyuanVideo, constant.TaskPlatformCangyuanAudio}).
 		Where("submit_time < ?", cutoffUnix)
 	if len(platforms) > 0 {
 		query = query.Where("platform IN ?", platforms)
@@ -356,7 +358,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 		Where("status != ?", TaskStatusSuccess).
 		Where("NOT EXISTS (?)", DB.Model(&TaskAccounting{}).Select("1").Where("task_row_id = tasks.id AND decision_id <> ?", "")).
 		Where("platform <> ?", constant.TaskPlatformMidjourney).
-		Where("platform <> ?", constant.TaskPlatformCangyuanVideo).
+		Where("platform NOT IN ?", []constant.TaskPlatform{constant.TaskPlatformCangyuanVideo, constant.TaskPlatformCangyuanAudio}).
 		Where("platform NOT IN ? OR channel_id > 0", constant.ImageTaskPlatforms()).
 		Limit(limit).
 		Order("id").
@@ -384,7 +386,7 @@ func GetByOnlyTaskId(taskId string) (*Task, bool, error) {
 	}
 	var task *Task
 	var err error
-	err = DB.Where("task_id = ?", taskId).First(&task).Error
+	err = DB.Where("task_id = ?", taskId).Where("platform IS NULL OR platform <> ?", constant.TaskPlatformCangyuanAudio).First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
 		return nil, false, err
@@ -399,6 +401,7 @@ func GetByTaskId(userId int, taskId string) (*Task, bool, error) {
 	var task *Task
 	var err error
 	err = DB.Where("user_id = ? and task_id = ?", userId, taskId).
+		Where("platform IS NULL OR platform <> ?", constant.TaskPlatformCangyuanAudio).
 		First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
@@ -414,6 +417,7 @@ func GetByTaskIds(userId int, taskIds []any) ([]*Task, error) {
 	var task []*Task
 	var err error
 	err = DB.Where("user_id = ? and task_id in (?)", userId, taskIds).
+		Where("platform IS NULL OR platform <> ?", constant.TaskPlatformCangyuanAudio).
 		Find(&task).Error
 	if err != nil {
 		return nil, err

@@ -48,6 +48,10 @@ func taskAccountingMatrixDatabase(t *testing.T, fixture groupReservationDatabase
 }
 
 func seedTaskAccountingMatrix(t *testing.T, db *gorm.DB) (*Task, *User, *Token, *Channel) {
+	return seedPlatformAccountingMatrix(t, db, constant.TaskPlatformImage)
+}
+
+func seedPlatformAccountingMatrix(t *testing.T, db *gorm.DB, platform constant.TaskPlatform) (*Task, *User, *Token, *Channel) {
 	t.Helper()
 	suffix := fmt.Sprintf("%x", time.Now().UnixNano())
 	user := &User{Username: "m" + suffix, Password: "ci-only", Quota: 2000}
@@ -57,8 +61,11 @@ func seedTaskAccountingMatrix(t *testing.T, db *gorm.DB) (*Task, *User, *Token, 
 	require.NoError(t, db.Create(token).Error)
 	channel := &Channel{Name: "matrix-" + suffix}
 	require.NoError(t, db.Create(channel).Error)
-	task := &Task{TaskID: "matrix-" + suffix, UserId: user.Id, ChannelId: channel.Id, Group: "paid", Status: TaskStatusQueued, Platform: constant.TaskPlatformImage,
+	task := &Task{TaskID: "matrix-" + suffix, UserId: user.Id, ChannelId: channel.Id, Group: "paid", Status: TaskStatusQueued, Platform: platform,
 		PrivateData: TaskPrivateData{BillingSource: TaskAccountingFundingWallet, TokenId: token.Id}}
+	if platform == constant.TaskPlatformCangyuanAudio {
+		task.Dispatch = &MediaDispatch{KeyHash: common.GetUUID(), BodyHash: "body", RouteHash: "route"}
+	}
 	_, err := WithReconciledGroupReservation(GroupReservationRequest{Source: GroupReservationWallet, UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, TargetReserved: 300}, func(tx *gorm.DB, _ *GroupReservationResult) error {
 		_, err := PersistAsyncTaskHandoffTx(tx, AsyncTaskHandoffRequest{Task: task, ChargedQuota: 300,
 			InitialLog: TaskAccountingLogFacts{UserID: user.Id, Username: user.Username, TokenID: token.Id, ChannelID: channel.Id, ModelName: "frozen-model", Group: "paid", Quota: 300, LogType: LogTypeConsume, Other: map[string]any{"is_task": true, "group_ratio": 2.0}}})

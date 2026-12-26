@@ -36,7 +36,11 @@ func FindMediaDispatch(keyHash string) (*MediaDispatch, error) {
 // ResolveMediaDispatch chooses exactly one of binding and confirmed rejection.
 // The unique provider reference prevents attaching one result to two owners.
 func ResolveMediaDispatch(row *MediaDispatch, providerID, providerRef string, operator int) error {
-	changes := map[string]any{"next_poll": time.Now().Unix(), "resolved_by": operator}
+	return ResolveMediaDispatchAt(row, providerID, providerRef, operator, time.Now().Unix())
+}
+
+func ResolveMediaDispatchAt(row *MediaDispatch, providerID, providerRef string, operator int, next int64) error {
+	changes := map[string]any{"next_poll": next, "resolved_by": operator}
 	if providerID == "" {
 		changes["rejected"] = true
 	} else {
@@ -56,11 +60,19 @@ func ResolveMediaDispatch(row *MediaDispatch, providerID, providerRef string, op
 }
 
 func DueMediaDispatches(now int64, limit int) ([]MediaDispatch, error) {
+	return dueDispatches(constant.TaskPlatformCangyuanVideo, now, limit)
+}
+
+func DueAudioDispatches(now int64, limit int) ([]MediaDispatch, error) {
+	return dueDispatches(constant.TaskPlatformCangyuanAudio, now, limit)
+}
+
+func dueDispatches(platform constant.TaskPlatform, now int64, limit int) ([]MediaDispatch, error) {
 	var rows []MediaDispatch
 	err := DB.Model(&MediaDispatch{}).
 		Joins("JOIN task_accountings AS a ON a.task_row_id = media_dispatches.task_row_id").
 		Joins("JOIN tasks AS t ON t.id = media_dispatches.task_row_id").
-		Where("t.platform = ? AND a.decision_id = ?", constant.TaskPlatformCangyuanVideo, "").
+		Where("t.platform = ? AND a.decision_id = ?", platform, "").
 		Where("next_poll > 0 AND next_poll <= ?", now).
 		Order("next_poll, media_dispatches.task_row_id").Limit(limit).Find(&rows).Error
 	return rows, err

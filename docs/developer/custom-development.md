@@ -31,7 +31,7 @@
 
 ## 继续开发的接口
 
-[Muse 语音合成与转写](cangyuan-audio.md)处于独立协议验证阶段，渠道启用和任务结算依赖共享媒体派单与恢复机制。
+[Muse 语音合成与转写](cangyuan-audio.md)处于整合候选阶段，独立渠道默认关闭，按次结算并复用共享媒体派单与恢复机制。
 
 Batch D extends [wallet reservation concurrency](wallet-reservations.md) across
 ordinary sessions and remaining legacy relay callers, retaining B/C transaction

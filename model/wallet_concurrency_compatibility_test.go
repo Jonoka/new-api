@@ -27,12 +27,13 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 		{"cache", 12000, 12000}, {"video", 12000, 12000},
 		{"crash", 12000, 2000}, {"sora", 12000, 12000},
 		{"mixed", 12000, 12000}, {"remix", 12000, 12000},
+		{"muse", 12000, 2000}, {"speech", 12000, 12000}, {"dictate", 12000, 12000}, {"ordinary", 12000, 12000},
 	} {
 		name := "d-wallet-" + fixture.name
 		user := &User{Username: name, Password: "ci-only", Quota: fixture.wallet,
 			Status: common.UserStatusEnabled, Group: "default", AffCode: name}
 		user.SetSetting(dto.UserSetting{BillingPreference: "wallet_only", QuotaWarningThreshold: 1})
-		if fixture.name == "video" {
+		if fixture.name == "video" || fixture.name == "muse" {
 			user.AccessToken = common.GetPointer(common.GetUUID())
 		}
 		require.NoError(t, db.Create(user).Error)
@@ -40,12 +41,24 @@ func TestWalletConcurrencyCompatibilitySeed(t *testing.T) {
 			Status: common.TokenStatusEnabled, RemainQuota: fixture.token, Group: "default",
 			ModelLimitsEnabled: true, ModelLimits: name}
 		require.NoError(t, token.Insert())
+		if fixture.name == "muse" {
+			second := &Token{UserId: user.Id, Key: "dwalletsecond", Name: "audio-secondary", Status: common.TokenStatusEnabled, RemainQuota: 2000, Group: "default"}
+			require.NoError(t, second.Insert())
+		}
 		channel := &Channel{Name: name, Type: constant.ChannelTypeOpenAI,
 			Key: "d-ci-gateway", Status: common.ChannelStatusEnabled,
 			BaseURL: common.GetPointer("http://127.0.0.2:38080"), Models: name,
 			Group: "default", Weight: common.GetPointer(uint(1)), Priority: common.GetPointer(int64(100)),
 			AutoBan: common.GetPointer(0)}
-		if fixture.name == "video" || fixture.name == "crash" {
+		if fixture.name == "muse" || fixture.name == "speech" || fixture.name == "dictate" {
+			mapped := "muse-asr"
+			if fixture.name == "speech" {
+				mapped = "muse-tts"
+			}
+			channel.ModelMapping = common.GetPointer(fmt.Sprintf(`{"%s":"%s"}`, name, mapped))
+			channel.BaseURL = common.GetPointer("https://muse.test:38443")
+			channel.SetOtherSettings(dto.ChannelOtherSettings{CangyuanAudioEnabled: true, CangyuanAudioResultHosts: "files.test"})
+		} else if fixture.name == "video" || fixture.name == "crash" {
 			channel.Type = constant.ChannelTypeSora
 			channel.SetOtherSettings(dto.ChannelOtherSettings{CangyuanVideoEnabled: true})
 			channel.ModelMapping = common.GetPointer(fmt.Sprintf(`{"%s":"dreamina-seedance-2.0-fast@ID70376"}`, name))

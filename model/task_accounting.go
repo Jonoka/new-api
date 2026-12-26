@@ -165,7 +165,7 @@ func PersistAsyncTaskHandoffTx(tx *gorm.DB, req AsyncTaskHandoffRequest) (*TaskA
 		}
 	}
 
-	if task.Platform == constant.TaskPlatformCangyuanVideo {
+	if task.Platform == constant.TaskPlatformCangyuanVideo || task.Platform == constant.TaskPlatformCangyuanAudio {
 		switch {
 		case req.ExpectedStatus == TaskStatusSubmitted && task.IsNativeVideoDispatch() && task.Dispatch == nil:
 			var row MediaDispatch
@@ -344,6 +344,21 @@ func AcceptTaskTerminalDecision(ctx context.Context, decision TaskTerminalDecisi
 			outcome = TaskTerminalDecisionResult{Won: false, Applied: false, Accounting: accounting, Task: task}
 			return nil
 		}
+		if task.Platform == constant.TaskPlatformCangyuanAudio {
+			if decision.Status == TaskStatusSuccess {
+				if len(decision.Data) == 0 || decision.FinalQuota != accounting.ChargedQuota {
+					return ErrTaskAccountingConflict
+				}
+				// The winning decision and the verified result survive a crash together.
+				// Keep payloads out of decision_json (TEXT) and public task projections.
+				if err := tx.Create(&AudioTaskResult{TaskRowID: task.ID, Body: decision.Data}).Error; err != nil {
+					return err
+				}
+			} else if decision.FinalQuota != 0 {
+				return ErrTaskAccountingConflict
+			}
+			decision.Data, decision.ResultURL = nil, ""
+		}
 		fields := taskTerminalFields{
 			VideoOperator: decision.VideoOperator,
 			Progress:      decision.Progress, StartTime: decision.StartTime, FinishTime: decision.FinishTime,
@@ -494,7 +509,7 @@ func ApplyTaskAccountingDecision(ctx context.Context, taskRowID int64) (*TaskTer
 			return errors.New("task row disappeared during accounting")
 		}
 		now := getDBTimestampTx(tx)
-		if task.Platform == constant.TaskPlatformCangyuanVideo {
+		if task.Platform == constant.TaskPlatformCangyuanVideo || task.Platform == constant.TaskPlatformCangyuanAudio {
 			if err := tx.Model(&MediaDispatch{}).Where("task_row_id = ?", taskRowID).Update("next_poll", 0).Error; err != nil {
 				return err
 			}

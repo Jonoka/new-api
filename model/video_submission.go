@@ -75,6 +75,9 @@ func StageVideoSubmission(task *Task, submissionID, lease string) error {
 // transferred it. An expired native owner cannot use the dedicated path.
 func CheckVideoDispatch(ctx context.Context, task *Task, submissionID, lease string) error {
 	row := task.Dispatch
+	if task.Platform != constant.TaskPlatformCangyuanVideo && task.Platform != constant.TaskPlatformCangyuanAudio {
+		return ErrTaskSubmissionConflict
+	}
 	if row == nil || row.TaskRowID != task.ID || task.ID <= 0 || submissionID == "" || lease == "" {
 		return ErrTaskSubmissionConflict
 	}
@@ -92,7 +95,7 @@ func CheckVideoDispatch(ctx context.Context, task *Task, submissionID, lease str
 		Joins("LEFT JOIN task_accountings AS a ON a.task_row_id = t.id").
 		Where("task_submissions.submission_id = ? AND task_submissions.lease_token = ?", submissionID, lease).
 		Where("task_submissions.user_id = ? AND task_submissions.token_id = ?", task.UserId, task.PrivateData.TokenId).
-		Where("t.id = ? AND t.task_id = ? AND t.user_id = ? AND t.channel_id = ? AND t.platform = ?", task.ID, task.TaskID, task.UserId, task.ChannelId, constant.TaskPlatformCangyuanVideo).
+		Where("t.id = ? AND t.task_id = ? AND t.user_id = ? AND t.channel_id = ? AND t.platform = ?", task.ID, task.TaskID, task.UserId, task.ChannelId, task.Platform).
 		Where("d.key_hash = ? AND d.body_hash = ? AND d.route_hash = ? AND d.created_at = ?", row.KeyHash, row.BodyHash, row.RouteHash, row.CreatedAt).
 		Where("d.rejected = ? AND d.provider_id = ? AND d.next_poll = 0", false, "")
 	if task.IsNativeVideoDispatch() {

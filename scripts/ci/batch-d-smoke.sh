@@ -30,7 +30,12 @@ wait_ready() {
   return 1
 }
 start() {
+  local -a muse_tls=()
+  if [ "$3" = "${CANDIDATE_IMAGE,,}" ]; then
+    muse_tls=(--add-host muse.test:127.0.0.2 -v "$RUNNER_TEMP/muse-test.crt:/tmp/muse-test.crt:ro" -e SSL_CERT_FILE=/tmp/muse-test.crt)
+  fi
   docker run -d --name "$1" --network host \
+    "${muse_tls[@]}" \
     --health-cmd "wget -q -O - http://127.0.0.1:$2/api/status | grep -Eq '\"success\"[[:space:]]*:[[:space:]]*true'" \
     --health-interval 5s --health-timeout 10s --health-retries 3 \
     -e PORT="$2" \
@@ -43,6 +48,8 @@ start() {
   wait_ready "$2" "$1"
 }
 
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=muse.test' -addext 'subjectAltName=DNS:muse.test' \
+  -keyout "$RUNNER_TEMP/muse-test.key" -out "$RUNNER_TEMP/muse-test.crt" 2>/dev/null
 docker exec "$TEST_REDIS_CONTAINER" redis-cli -n 13 FLUSHDB >/dev/null
 NEW_API_TEST_COMPATIBILITY_DSN=postgres://postgres:postgres@127.0.0.1:5432/newapi_candidate_smoke?sslmode=disable \
 NEW_API_TEST_REDIS_ADDR=127.0.0.1:6379 \
@@ -53,6 +60,9 @@ NEW_API_TEST_COMPATIBILITY_DSN=postgres://postgres:postgres@127.0.0.1:5432/newap
 NEW_API_TEST_REDIS_ADDR=127.0.0.1:6379 \
   go test ./model -run '^TestWalletConcurrencyCompatibilityStaleCache$' -count=1
 timeout 240s node scripts/ci/batch-d-gateway.mjs
+docker start newapi-batch-d-b >/dev/null
+wait_ready 38002 newapi-batch-d-b
+timeout 190s node scripts/ci/muse-audio.mjs
 test "$(query "SELECT count(*) FROM task_submissions WHERE state IN ('active','settlement_pending') OR cache_pending")" = 0
 test "$(query "SELECT count(*) FROM task_accountings WHERE NOT money_applied OR cache_pending")" = 0
 test "$(query "SELECT count(*) FROM tasks t JOIN task_accountings a ON a.task_row_id=t.id WHERE t.status NOT IN ('SUCCESS','FAILURE')")" = 0
@@ -67,6 +77,7 @@ financial_snapshot() {
     SELECT json_build_array('log',id,type,quota) FROM logs ORDER BY id;
     SELECT row_to_json(s) FROM task_submissions s ORDER BY submission_id;
     SELECT row_to_json(d) FROM media_dispatches d ORDER BY task_row_id;
+    SELECT task_row_id,md5(body) FROM audio_task_results ORDER BY task_row_id;
     SELECT row_to_json(a) FROM task_accountings a ORDER BY task_row_id;
     SELECT row_to_json(e) FROM task_accounting_events e ORDER BY event_id;
     SELECT row_to_json(l) FROM task_accounting_log_receipts l ORDER BY event_id;
@@ -105,11 +116,12 @@ for target in c production; do
     # Keep the original rehearsal read-only. Exercise delivery and writes on
     # a separate copy with the dedicated channels and abilities withdrawn.
     docker exec "$TEST_POSTGRES_CONTAINER" createdb -U postgres -T newapi_candidate_smoke newapi_video_rollback
-    query "UPDATE channels SET status=2 WHERE name IN ('d-wallet-video','d-wallet-crash','mixed-backup');
-      UPDATE abilities SET enabled=false WHERE model IN ('d-wallet-video','d-wallet-crash','d-wallet-mixed')" newapi_video_rollback
+    query "UPDATE channels SET status=2 WHERE name IN ('d-wallet-video','d-wallet-crash','mixed-backup','d-wallet-muse','d-wallet-speech','d-wallet-dictate');
+      UPDATE abilities SET enabled=false WHERE model IN ('d-wallet-video','d-wallet-crash','d-wallet-mixed','d-wallet-muse','d-wallet-speech','d-wallet-dictate')" newapi_video_rollback
     test "$(financial_snapshot newapi_video_rollback)" = "$snapshot"
     start newapi-batch-d-a 38001 "$rollback_image" newapi_video_rollback
     timeout 90s node scripts/ci/batch-d-video-rollback.mjs
+    timeout 45s node scripts/ci/muse-audio-rollback.mjs
     test "$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}/{{.RestartCount}}' newapi-batch-d-a)" = running/healthy/0
     docker logs newapi-batch-d-a > "$RUNNER_TEMP/batch-d-video-rollback.log" 2>&1
     if grep -Eiq 'panic:|fatal error:|failed to initialize database|failed to migrate' "$RUNNER_TEMP/batch-d-video-rollback.log"; then exit 1; fi

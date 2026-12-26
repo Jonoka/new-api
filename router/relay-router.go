@@ -115,7 +115,8 @@ func SetRelayRouter(router *gin.Engine) {
 	relayV1Router.Use(rejectGeminiCountTokens)
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
-	relayV1Router.Use(middleware.TokenAuth())
+	relayV1Router.Use(middleware.TokenAuthWithAudioLookup(controller.ReplayAudio))
+	relayV1Router.GET("/audio/tasks/:task_id", controller.AudioTaskFetch)
 	{
 		// 图片异步任务路由本身负责在后台选择渠道并执行转发。
 		relayV1Router.POST("/images/tasks", controller.ImageTaskSubmit)

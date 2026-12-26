@@ -121,6 +121,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	if relayFormat == types.RelayFormatOpenAIAudio && dedicatedAudio(c) {
+		relayInfo, newAPIError = relayCangyuanAudio(c)
+		return
+	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		newAPIError = relayRequestParseError(err)
@@ -195,6 +199,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 
+		// A previous ordinary POST may already have been accepted. A retry
+		// must never turn that request into a second durable audio order.
+		if relayFormat == types.RelayFormatOpenAIAudio && dedicatedAudio(c) {
+			newAPIError = audioError(http.StatusConflict, "audio_route_conflict")
+			break
+		}
 		if delay := channelRetryDelay(channelRetryStates, channel.Id, time.Now()); delay > 0 {
 			logger.LogInfo(c, fmt.Sprintf("429 重试复用渠道 #%d，等待 %s", channel.Id, delay))
 			if !waitForRelayRetry(c, delay) {
