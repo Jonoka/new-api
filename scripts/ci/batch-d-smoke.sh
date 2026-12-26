@@ -62,7 +62,8 @@ NEW_API_TEST_REDIS_ADDR=127.0.0.1:6379 \
 timeout 240s node scripts/ci/batch-d-gateway.mjs
 docker start newapi-batch-d-b >/dev/null
 wait_ready 38002 newapi-batch-d-b
-timeout 190s node scripts/ci/muse-audio.mjs
+timeout 190s node scripts/ci/muse-audio.mjs | tee "$RUNNER_TEMP/muse-audio-results.log"
+grep -q '^PASS MuseBoundFailureAfterRestart:' "$RUNNER_TEMP/muse-audio-results.log"
 test "$(query "SELECT count(*) FROM task_submissions WHERE state IN ('active','settlement_pending') OR cache_pending")" = 0
 test "$(query "SELECT count(*) FROM task_accountings WHERE NOT money_applied OR cache_pending")" = 0
 test "$(query "SELECT count(*) FROM tasks t JOIN task_accountings a ON a.task_row_id=t.id WHERE t.status NOT IN ('SUCCESS','FAILURE')")" = 0

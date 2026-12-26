@@ -227,16 +227,25 @@ func reconcileMedia(platform constant.TaskPlatform, rowID int64, localID, provid
 // The root endpoint requires the same internal, public and provider identity.
 // The decision transaction records the operator and serializes against polling.
 func ConfirmVideoOutcome(rowID int64, localID, providerID, resultURL string, failed bool, operator int) error {
+	return confirmMediaOutcome(constant.TaskPlatformCangyuanVideo, rowID, localID, providerID, resultURL, failed, operator)
+}
+
+func confirmMediaOutcome(platform constant.TaskPlatform, rowID int64, localID, providerID, resultURL string, failed bool, operator int) error {
 	if operator <= 0 || !videoProviderID.MatchString(providerID) || failed != (resultURL == "") {
 		return model.ErrTaskAccountingConflict
 	}
 	task, err := model.GetTaskByRowID(rowID)
-	if err != nil || task.TaskID != localID || task.Platform != constant.TaskPlatformCangyuanVideo {
+	if err != nil || task.TaskID != localID || task.Platform != platform {
 		return model.ErrTaskAccountingConflict
 	}
 	decision := model.TaskTerminalDecision{
 		TaskRowID: rowID, ExpectedStatus: task.Status, Progress: "100%", StartTime: task.StartTime, FinishTime: time.Now().Unix(),
-		VideoOperator: operator, VideoProviderID: providerID, Status: model.TaskStatusFailure, Reason: "Operator verified video failure",
+		MediaOperator: operator, MediaProviderID: providerID, MediaLocalID: localID, MediaPlatform: platform,
+		Status: model.TaskStatusFailure, Reason: "Operator verified video failure",
+	}
+	if platform == constant.TaskPlatformCangyuanAudio {
+		decision.Reason = "Operator verified unbilled audio failure"
+		decision.FailReason = "Audio task failed"
 	}
 	if !failed {
 		u, err := url.Parse(resultURL)

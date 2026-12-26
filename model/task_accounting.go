@@ -82,8 +82,10 @@ type AsyncTaskHandoffRequest struct {
 }
 
 type TaskTerminalDecision struct {
-	VideoOperator   int
-	VideoProviderID string
+	MediaOperator   int
+	MediaProviderID string
+	MediaLocalID    string
+	MediaPlatform   constant.TaskPlatform
 	TaskRowID       int64
 	ExpectedStatus  TaskStatus
 	Status          TaskStatus
@@ -99,6 +101,7 @@ type TaskTerminalDecision struct {
 
 type taskTerminalFields struct {
 	VideoOperator int    `json:"video_operator,omitempty"`
+	AudioOperator int    `json:"audio_operator,omitempty"`
 	Progress      string `json:"progress"`
 	StartTime     int64  `json:"start_time"`
 	FinishTime    int64  `json:"finish_time"`
@@ -319,18 +322,30 @@ func AcceptTaskTerminalDecision(ctx context.Context, decision TaskTerminalDecisi
 		if err := lockForUpdate(tx).Where("id = ?", decision.TaskRowID).First(&task).Error; err != nil {
 			return err
 		}
-		if decision.VideoOperator != 0 {
+		if decision.MediaOperator != 0 {
 			var row MediaDispatch
 			if err := lockForUpdate(tx).Where("task_row_id = ?", task.ID).First(&row).Error; err != nil {
 				return err
 			}
-			if task.Platform != constant.TaskPlatformCangyuanVideo || decision.VideoOperator < 1 || row.ProviderID == "" ||
-				row.ProviderID != decision.VideoProviderID || row.Rejected || row.CreatedAt > getDBTimestampTx(tx)-120 {
+			if task.Platform != decision.MediaPlatform || task.TaskID == "" || task.TaskID != decision.MediaLocalID || decision.MediaOperator < 1 || row.ProviderID == "" ||
+				row.ProviderID != decision.MediaProviderID || row.Rejected || row.CreatedAt <= 0 || row.CreatedAt > getDBTimestampTx(tx)-120 {
+				return ErrTaskAccountingConflict
+			}
+			if task.Platform == constant.TaskPlatformCangyuanAudio {
+				if decision.Status != TaskStatusFailure || decision.FinalQuota != 0 || decision.ResultURL != "" || len(decision.Data) != 0 ||
+					task.UserId != accounting.UserID || task.PrivateData.TokenId != accounting.TokenID || task.ChannelId != accounting.ChannelID ||
+					accounting.FundingSource != task.PrivateData.BillingSource || accounting.SubscriptionID != task.PrivateData.SubscriptionId ||
+					(accounting.DecisionID == "" && task.Status != TaskStatusQueued && task.Status != TaskStatusInProgress) {
+					return ErrTaskAccountingConflict
+				}
+			} else if task.Platform != constant.TaskPlatformCangyuanVideo {
 				return ErrTaskAccountingConflict
 			}
 			if accounting.DecisionID != "" {
 				var previous taskTerminalFields
-				if common.Unmarshal([]byte(accounting.DecisionJSON), &previous) != nil || previous.VideoOperator != decision.VideoOperator ||
+				if common.Unmarshal([]byte(accounting.DecisionJSON), &previous) != nil ||
+					(task.Platform == constant.TaskPlatformCangyuanAudio && previous.AudioOperator != decision.MediaOperator) ||
+					(task.Platform == constant.TaskPlatformCangyuanVideo && previous.VideoOperator != decision.MediaOperator) ||
 					accounting.DecisionStatus != decision.Status || previous.ResultURL != decision.ResultURL {
 					return ErrTaskAccountingConflict
 				}
@@ -360,10 +375,14 @@ func AcceptTaskTerminalDecision(ctx context.Context, decision TaskTerminalDecisi
 			decision.Data, decision.ResultURL = nil, ""
 		}
 		fields := taskTerminalFields{
-			VideoOperator: decision.VideoOperator,
-			Progress:      decision.Progress, StartTime: decision.StartTime, FinishTime: decision.FinishTime,
+			Progress: decision.Progress, StartTime: decision.StartTime, FinishTime: decision.FinishTime,
 			FailReason: cleanTaskAccountingReason(decision.FailReason), ResultURL: decision.ResultURL,
 			Data: append([]byte(nil), decision.Data...),
+		}
+		if task.Platform == constant.TaskPlatformCangyuanAudio {
+			fields.AudioOperator = decision.MediaOperator
+		} else {
+			fields.VideoOperator = decision.MediaOperator
 		}
 		payload, err := common.Marshal(fields)
 		if err != nil {

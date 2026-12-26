@@ -113,8 +113,12 @@ func validWAV(data []byte) bool {
 		uint64(binary.LittleEndian.Uint32(data[4:8]))+8 != uint64(len(data)) {
 		return false
 	}
-	var block uint16
-	for chunks := data[12:]; len(chunks) >= 8; {
+	var block int
+	var haveData bool
+	for chunks := data[12:]; len(chunks) > 0; {
+		if len(chunks) < 8 {
+			return false
+		}
 		length := int(binary.LittleEndian.Uint32(chunks[4:8]))
 		name := string(chunks[:4])
 		chunks = chunks[8:]
@@ -123,12 +127,18 @@ func validWAV(data []byte) bool {
 		}
 		switch name {
 		case "fmt ":
-			if length < 16 || binary.LittleEndian.Uint16(chunks[2:4]) == 0 || binary.LittleEndian.Uint32(chunks[4:8]) == 0 {
+			if block != 0 {
 				return false
 			}
-			block = binary.LittleEndian.Uint16(chunks[12:14])
+			block = wavFrameSize(chunks[:length])
+			if block == 0 {
+				return false
+			}
 		case "data":
-			return block > 0 && length > 0 && length%int(block) == 0
+			if haveData || block == 0 || length == 0 || length%block != 0 {
+				return false
+			}
+			haveData = true
 		}
 		length += length % 2
 		if length > len(chunks) {
@@ -136,5 +146,52 @@ func validWAV(data []byte) bool {
 		}
 		chunks = chunks[length:]
 	}
-	return false
+	return haveData
+}
+
+// A frame contains one sample per channel. All products use uint64 to avoid
+// accepting wrapped byte rates or block sizes from an untrusted fmt chunk.
+func wavFrameSize(format []byte) int {
+	if len(format) < 16 {
+		return 0
+	}
+	order := binary.LittleEndian
+	codec := order.Uint16(format)
+	channels := uint64(order.Uint16(format[2:]))
+	rate := uint64(order.Uint32(format[4:]))
+	bits := order.Uint16(format[14:])
+	if channels == 0 || rate == 0 {
+		return 0
+	}
+	if len(format) != 16 && (len(format) < 18 || int(order.Uint16(format[16:])) != len(format)-18) {
+		return 0
+	}
+	if codec == 0xfffe {
+		// WAVEFORMATEXTENSIBLE stores the actual codec in a subtype GUID.
+		if len(format) < 40 || !bytes.Equal(format[26:40], []byte{0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}) {
+			return 0
+		}
+		codec = order.Uint16(format[24:])
+		valid := order.Uint16(format[18:])
+		if valid == 0 || valid > bits || (codec == 3 && valid != bits) {
+			return 0
+		}
+	}
+	switch codec {
+	case 1:
+		if bits != 8 && bits != 16 && bits != 24 && bits != 32 {
+			return 0
+		}
+	case 3:
+		if bits != 32 && bits != 64 {
+			return 0
+		}
+	default:
+		return 0
+	}
+	frame := channels * uint64(bits/8)
+	if frame != uint64(order.Uint16(format[12:])) || rate*frame != uint64(order.Uint32(format[8:])) {
+		return 0
+	}
+	return int(frame)
 }

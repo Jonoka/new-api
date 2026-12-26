@@ -20,9 +20,16 @@ required = {
     "TestCanvasImageTaskSubmitPreservesMultipartEdit",
 }
 for suite, cases in {
+    "TestCangyuanTimeoutIdentity": [
+        "conflict", "both-ids", "same-id", "heterogeneous", "body-only", "plain-text", "invalid-identity", "duplicate-id", "truncated", "over-limit",
+    ],
+    "TestCangyuanWAVStructure": [
+        "pcm", "zero-bits", "unsupported-codec", "float16", "byte-rate", "block-size", "channel-mismatch",
+        "partial-frame", "truncated-data", "trailing-garbage", "float32", "extensible",
+    ],
     "TestCangyuanAudioRejectVideoParent": ["speech", "transcription"],
     "TestCangyuanAudioDecision": ["sqlite", "mysql", "postgres"],
-    "TestCangyuanAudioSubscription": ["same-period", "late-failure", "late-rejection"],
+    "TestCangyuanAudioSubscription": ["same-period", "late-failure", "late-rejection", "bound-failure", "late-bound-failure"],
     "TestTaskAccountingMediaDispatchCrossDatabase": ["sqlite", "mysql", "postgres"],
     "TestAsyncTaskCangyuanSubscriptionRefund": ["same-period", "legacy-null-epoch", "late-failure", "late-rejection"],
     "TestAsyncTaskCangyuanOptInScope": ["ordinary-sora", "openai"],
@@ -46,7 +53,11 @@ for suite, cases in {
     required.update(f"{suite}/{case}" for case in cases)
 
 for database in ("sqlite", "mysql", "postgres"):
+    required.add(f"TestCangyuanAudioDecision/{database}/bound-interrupted")
     required.add(f"TestTaskAccountingMediaDispatchCrossDatabase/{database}/mixed-crash")
+
+if sys.argv[1:] == ["--muse-https"]:
+    required = {f"TestMuseIsolatedHTTPS/{case}" for case in ("valid", "zero-bits", "truncated", "conflict", "poll-race")}
 
 passed = set()
 for line in sys.stdin:

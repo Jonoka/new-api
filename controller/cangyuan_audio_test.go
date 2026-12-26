@@ -65,19 +65,7 @@ func TestCangyuanAudioSynchronousReplay(t *testing.T) {
 	require.Zero(t, dispatch.NextPoll)
 	require.NotContains(t, string(task.Data), "synthetic phrase")
 	// Simulate a verified private result from the separate TLS protocol test.
-	wav := make([]byte, 44+320)
-	copy(wav, "RIFF")
-	binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
-	copy(wav[8:], "WAVEfmt ")
-	binary.LittleEndian.PutUint32(wav[16:], 16)
-	binary.LittleEndian.PutUint16(wav[20:], 1)
-	binary.LittleEndian.PutUint16(wav[22:], 1)
-	binary.LittleEndian.PutUint32(wav[24:], 16000)
-	binary.LittleEndian.PutUint32(wav[28:], 32000)
-	binary.LittleEndian.PutUint16(wav[32:], 2)
-	binary.LittleEndian.PutUint16(wav[34:], 16)
-	copy(wav[36:], "data")
-	binary.LittleEndian.PutUint32(wav[40:], 320)
+	wav := museWAV()
 	task.SetData(map[string]any{"id": id, "object": "audio.task", "type": "speech", "status": "completed", "data": []map[string]string{{"kind": "audio", "url": "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(wav)}}})
 	task.Status = model.TaskStatusSuccess
 	task.Progress = "100%"
@@ -93,6 +81,23 @@ func TestCangyuanAudioSynchronousReplay(t *testing.T) {
 	require.NoError(t, db.First(user, user.Id).Error)
 	require.Equal(t, 1, user.RequestCount)
 	require.Zero(t, user.Quota)
+}
+
+func museWAV() []byte {
+	wav := make([]byte, 44+320)
+	copy(wav, "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
+	copy(wav[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(wav[16:], 16)
+	binary.LittleEndian.PutUint16(wav[20:], 1)
+	binary.LittleEndian.PutUint16(wav[22:], 1)
+	binary.LittleEndian.PutUint32(wav[24:], 16000)
+	binary.LittleEndian.PutUint32(wav[28:], 32000)
+	binary.LittleEndian.PutUint16(wav[32:], 2)
+	binary.LittleEndian.PutUint16(wav[34:], 16)
+	copy(wav[36:], "data")
+	binary.LittleEndian.PutUint32(wav[40:], 320)
+	return wav
 }
 
 func TestCangyuanAudioRejectVideoParent(t *testing.T) {

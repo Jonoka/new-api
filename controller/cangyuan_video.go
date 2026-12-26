@@ -187,17 +187,18 @@ func ReconcileCangyuanVideo(c *gin.Context) {
 		ProviderID string `json:"provider_id"`
 		Rejected   bool   `json:"confirmed_rejected"`
 		Failed     bool   `json:"confirmed_failed"`
+		Unbilled   bool   `json:"confirmed_unbilled"`
 		ResultURL  string `json:"confirmed_result_url"`
 	}
 	err := common.DecodeJson(c.Request.Body, &input)
 	if err == nil {
 		switch {
+		case input.Audio && input.Failed && input.Unbilled && !input.Rejected && input.ResultURL == "":
+			err = service.ConfirmAudioFailure(input.RowID, input.LocalID, input.ProviderID, c.GetInt("id"))
+		case input.Unbilled || (input.Audio && (input.Failed || input.ResultURL != "")):
+			err = model.ErrTaskAccountingConflict
 		case input.Audio:
-			if input.Failed || input.ResultURL != "" {
-				err = model.ErrTaskAccountingConflict
-			} else {
-				err = service.ReconcileAudio(input.RowID, input.LocalID, input.ProviderID, input.Rejected, c.GetInt("id"))
-			}
+			err = service.ReconcileAudio(input.RowID, input.LocalID, input.ProviderID, input.Rejected, c.GetInt("id"))
 		case input.Rejected && (input.Failed || input.ResultURL != ""):
 			err = model.ErrTaskAccountingConflict
 		case input.Failed || input.ResultURL != "":

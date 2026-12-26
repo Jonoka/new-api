@@ -43,6 +43,15 @@ func ReconcileAudio(rowID int64, localID, providerID string, rejected bool, oper
 	return reconcileMedia(constant.TaskPlatformCangyuanAudio, rowID, localID, providerID, rejected, operator)
 }
 
+// ConfirmAudioFailure is only called after the root has verified both the
+// provider's terminal failure and the absence of an upstream charge.
+func ConfirmAudioFailure(rowID int64, localID, providerID string, operator int) error {
+	if !audio.ValidProviderID(providerID) {
+		return model.ErrTaskAccountingConflict
+	}
+	return confirmMediaOutcome(constant.TaskPlatformCangyuanAudio, rowID, localID, providerID, "", true, operator)
+}
+
 // Only the transaction winner can submit. Unknown acceptance deliberately has
 // no due time. Neither a retry nor the background worker can repeat the POST.
 func (r *AudioRoute) DispatchAudio(task *model.Task, order *audio.Order, info *relaycommon.RelayInfo) error {

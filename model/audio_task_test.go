@@ -77,6 +77,48 @@ func TestCangyuanAudioDecision(t *testing.T) {
 			retired, err := FindMediaDispatch(task.Dispatch.KeyHash)
 			require.NoError(t, err)
 			require.Zero(t, retired.NextPoll)
+			t.Run("bound-interrupted", func(t *testing.T) {
+				order, payer, credential, ch := seedPlatformAccountingMatrix(t, db, constant.TaskPlatformCangyuanAudio)
+				require.NoError(t, ResolveMediaDispatch(order.Dispatch, "bound", common.GetUUID(), 0))
+				require.NoError(t, db.Model(order.Dispatch).Update("created_at", now-180).Error)
+				d := TaskTerminalDecision{TaskRowID: order.ID, ExpectedStatus: order.Status, Status: TaskStatusFailure, Progress: "100%",
+					MediaOperator: 17, MediaPlatform: constant.TaskPlatformCangyuanAudio, MediaLocalID: order.TaskID, MediaProviderID: "bound"}
+				for _, bad := range []func(*TaskTerminalDecision){
+					func(c *TaskTerminalDecision) { c.MediaPlatform = constant.TaskPlatformCangyuanVideo },
+					func(c *TaskTerminalDecision) { c.MediaLocalID = task.TaskID },
+					func(c *TaskTerminalDecision) { c.MediaProviderID = "different" },
+					func(c *TaskTerminalDecision) { c.Status = TaskStatusSuccess; c.FinalQuota = 300; c.Data = body },
+				} {
+					invalid := d
+					bad(&invalid)
+					_, err := AcceptTaskTerminalDecision(t.Context(), invalid)
+					require.ErrorIs(t, err, ErrTaskAccountingConflict)
+				}
+				accepted, err := AcceptTaskTerminalDecision(t.Context(), d)
+				require.NoError(t, err)
+				require.True(t, accepted.Won)
+				require.False(t, accepted.Applied)
+				assertTaskAccountingMatrix(t, db, order, payer, credential, ch, 300)
+				// The process may exit before apply. Re-enter solely by the durable
+				// row, then verify that a duplicate cannot apply the refund again.
+				for range 2 {
+					applied, err := ApplyTaskAccountingDecision(t.Context(), order.ID)
+					require.NoError(t, err)
+					require.True(t, applied.Applied)
+				}
+				assertTaskAccountingMatrix(t, db, order, payer, credential, ch, 0)
+				require.EqualValues(t, TaskStatusFailure, order.Status)
+				duplicate, err := AcceptTaskTerminalDecision(t.Context(), d)
+				require.NoError(t, err)
+				require.False(t, duplicate.Won)
+				require.True(t, duplicate.Applied)
+				d.MediaOperator = 18
+				_, err = AcceptTaskTerminalDecision(t.Context(), d)
+				require.ErrorIs(t, err, ErrTaskAccountingConflict)
+				closed, err := FindMediaDispatch(order.Dispatch.KeyHash)
+				require.NoError(t, err)
+				require.Zero(t, closed.NextPoll)
+			})
 		})
 	}
 }

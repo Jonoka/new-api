@@ -50,7 +50,7 @@ func TestAsyncTaskCangyuanSubscriptionRefund(t *testing.T) {
 
 func TestCangyuanAudioSubscription(t *testing.T) {
 	require.NoError(t, model.DB.AutoMigrate(&model.MediaDispatch{}, &model.AudioTaskResult{}))
-	for _, scenario := range []string{"same-period", "late-failure", "late-rejection"} {
+	for _, scenario := range []string{"same-period", "late-failure", "late-rejection", "bound-failure", "late-bound-failure"} {
 		t.Run(scenario, func(t *testing.T) { checkMediaSubscriptionRefund(t, scenario, constant.TaskPlatformCangyuanAudio) })
 	}
 }
@@ -87,11 +87,21 @@ func checkMediaSubscriptionRefund(t *testing.T, scenario string, platform consta
 	switch scenario {
 	case "legacy-null-epoch":
 		require.NoError(t, model.DB.Model(&owner).Update("subscription_reset_time", nil).Error)
-	case "late-failure", "late-rejection":
+	case "late-failure", "late-rejection", "late-bound-failure":
 		expected = 200
 		require.NoError(t, model.DB.Model(sub).Updates(map[string]any{
 			"amount_used": expected, "last_reset_time": time.Now().Unix(),
 		}).Error)
+	}
+	if scenario == "bound-failure" || scenario == "late-bound-failure" {
+		id := common.GetUUID()
+		require.NoError(t, resolveVideo(task.Dispatch, id, 0))
+		require.NoError(t, model.DB.Model(task.Dispatch).Update("created_at", time.Now().Unix()-180).Error)
+		for range 2 {
+			require.NoError(t, ConfirmAudioFailure(task.ID, task.TaskID, id, 17))
+		}
+		require.NoError(t, model.DB.First(task, task.ID).Error)
+		require.EqualValues(t, model.TaskStatusFailure, task.Status)
 	}
 	if scenario == "late-rejection" {
 		require.NoError(t, model.DB.Model(task.Dispatch).Update("created_at", time.Now().Unix()-180).Error)

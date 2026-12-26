@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -129,12 +130,24 @@ func (c *Client) exchange(ctx context.Context, method, path, contentType string,
 	return decode(resp, delivery, id)
 }
 
+type receiptID string
+
+// Repeated JSON keys must not silently overwrite an earlier identity.
+func (id *receiptID) UnmarshalJSON(raw []byte) error {
+	var value string
+	if common.Unmarshal(raw, &value) != nil || !ValidProviderID(value) || (*id != "" && string(*id) != value) {
+		return ErrUncertain
+	}
+	*id = receiptID(value)
+	return nil
+}
+
 type receipt struct {
-	ID       string          `json:"id"`
-	TaskID   string          `json:"task_id"`
+	ID       receiptID       `json:"id"`
+	TaskID   receiptID       `json:"task_id"`
 	Object   string          `json:"object"`
 	Type     string          `json:"type"`
-	Status   string          `json:"status"`
+	Status   json.RawMessage `json:"status"`
 	Model    string          `json:"model"`
 	Data     json.RawMessage `json:"data"`
 	Metadata json.RawMessage `json:"metadata"`
@@ -168,22 +181,30 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 		snapshot.RetryAfter = min(time.Until(until)+time.Second, time.Hour)
 	}
 	uncertain := snapshot
+	headers := resp.Header.Values("X-Cangyuan-Task-Id")
 	headerID := resp.Header.Get("X-Cangyuan-Task-Id")
-	if headerID != "" && (!ValidProviderID(headerID) || len(resp.Header.Values("X-Cangyuan-Task-Id")) != 1 ||
+	if len(headers) > 0 && (!ValidProviderID(headerID) || len(headers) != 1 ||
 		(expected != "" && headerID != expected)) {
 		return snapshot, ErrUncertain
 	}
 	timeout := resp.StatusCode == http.StatusGatewayTimeout
-	if timeout && headerID != "" {
-		snapshot.ProviderID, snapshot.Status = headerID, "in_progress"
-	}
 	raw, ok := readBounded(resp.Body, maxReceipt)
-	var result receipt
-	if !ok || common.Unmarshal(raw, &result) != nil {
-		if snapshot.Status == "in_progress" {
-			return snapshot, nil
+	if !ok {
+		return uncertain, ErrUncertain
+	}
+	// Decode only identity strings. Provider status, data and error fields may
+	// change shape on 504 and must never hide an inconsistent task number.
+	trimmed := bytes.TrimSpace(raw)
+	if timeout && headerID != "" && !bytes.HasPrefix(trimmed, []byte("{")) {
+		if !utf8.Valid(trimmed) || !strings.HasPrefix(http.DetectContentType(trimmed), "text/plain") || bytes.HasPrefix(trimmed, []byte("[")) || bytes.HasPrefix(trimmed, []byte("\"")) || bytes.ContainsAny(trimmed, "{}") {
+			return uncertain, ErrUncertain
 		}
-		return snapshot, ErrUncertain
+		snapshot.ProviderID, snapshot.Status = headerID, "in_progress"
+		return snapshot, nil
+	}
+	var result receipt
+	if common.Unmarshal(raw, &result) != nil {
+		return uncertain, ErrUncertain
 	}
 	if result.TaskID != "" {
 		if result.ID != "" && result.ID != result.TaskID {
@@ -191,15 +212,19 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 		}
 		result.ID = result.TaskID
 	}
+	id := string(result.ID)
 	if timeout && headerID != "" {
-		if (result.ID != "" && result.ID != headerID) || (result.Object != "" && result.Object != "audio.task") ||
+		if (id != "" && id != headerID) || (result.Object != "" && result.Object != "audio.task") ||
 			(result.Type != "" && result.Type != delivery.Type) || (result.Model != "" && result.Model != expectedModel(delivery.Type)) {
 			return uncertain, ErrUncertain
 		}
+		snapshot.ProviderID, snapshot.Status = headerID, "in_progress"
 		return snapshot, nil
 	}
 	// An error querying an existing task cannot reject the original order.
-	if expected == "" && headerID == "" && result.ID == "" && result.Object == "" && result.Status == "" {
+	var status string
+	statusValid := len(result.Status) == 0 || common.Unmarshal(result.Status, &status) == nil
+	if expected == "" && headerID == "" && id == "" && result.Object == "" && statusValid && status == "" {
 		switch resp.StatusCode {
 		case 400, 401, 403, 413, 415, 422, 429:
 			var rejection struct {
@@ -210,14 +235,14 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 			}
 		}
 	}
-	if !ValidProviderID(result.ID) || (headerID != "" && headerID != result.ID) || (expected != "" && result.ID != expected) {
+	if id == "" || (headerID != "" && headerID != id) || (expected != "" && id != expected) {
 		return uncertain, ErrUncertain
 	}
 	if result.Object != "audio.task" || result.Type != delivery.Type ||
 		(result.Model != "" && result.Model != expectedModel(delivery.Type)) {
 		return uncertain, ErrUncertain
 	}
-	snapshot.ProviderID = result.ID
+	snapshot.ProviderID = id
 	if timeout {
 		snapshot.Status = "in_progress"
 		return snapshot, nil
@@ -225,10 +250,13 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusCreated {
 		return snapshot, ErrUncertain
 	}
-	if len(result.Error) != 0 && string(result.Error) != "null" && result.Status != "failed" {
+	if !statusValid {
 		return snapshot, ErrUncertain
 	}
-	switch result.Status {
+	if len(result.Error) != 0 && string(result.Error) != "null" && status != "failed" {
+		return snapshot, ErrUncertain
+	}
+	switch status {
 	case "queued", "in_progress", "failed":
 	case "completed":
 		if common.Unmarshal(result.Data, &snapshot.data) != nil || len(snapshot.data) == 0 {
@@ -240,7 +268,7 @@ func decode(resp *http.Response, delivery Delivery, expected string) (Snapshot, 
 	default:
 		return snapshot, ErrUncertain
 	}
-	snapshot.Status = result.Status
+	snapshot.Status = status
 	return snapshot, nil
 }
 

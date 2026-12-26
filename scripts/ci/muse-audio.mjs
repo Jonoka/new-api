@@ -105,6 +105,18 @@ const gateway = https.createServer(
         assert.equal(data.voice, 'aria');
         assert.equal(data.response_format, 'wav');
         calls.speech++;
+        if (data.input === 'bound') {
+          res.writeHead(202, { 'Retry-After': '90' });
+          res.end(
+            JSON.stringify({
+              id: 'remote-bound',
+              object: 'audio.task',
+              type: 'speech',
+              status: 'queued',
+            }),
+          );
+          return;
+        }
         if (data.input === 'uncertain') {
           req.socket.destroy();
           return;
@@ -249,6 +261,35 @@ try {
     ),
     '1',
   );
+  for (const input of ['failed', 'reject']) {
+    const failed = await speech(input);
+    assert.equal(failed.status, 'failed');
+    assert.equal((await speech(input)).id, failed.id);
+  }
+  const unknown = await speech('uncertain', 504);
+  const bound = await speech('bound');
+  assert.equal(bound.status, 'queued');
+  const boundRow = Number(
+    query(
+      "SELECT task_row_id FROM media_dispatches WHERE provider_id='remote-bound'",
+    ),
+  );
+  assert.ok(Number.isSafeInteger(boundRow) && boundRow > 0);
+  query("UPDATE channels SET key='lost-fixture' WHERE name='d-wallet-speech'");
+  query(
+    'UPDATE media_dispatches SET next_poll=1 WHERE task_row_id=' + boundRow,
+  );
+  await waitFor(
+    () =>
+      query(
+        'SELECT failures FROM media_dispatches WHERE task_row_id=' + boundRow,
+      ) === '1',
+    'lost speech credential',
+  );
+  assert.equal(
+    query("SELECT quota FROM users WHERE username='d-wallet-speech'"),
+    '8000',
+  );
   execFileSync('docker', ['kill', 'newapi-batch-d-a', 'newapi-batch-d-b']);
   due();
   execFileSync('docker', ['start', 'newapi-batch-d-a', 'newapi-batch-d-b']);
@@ -265,6 +306,73 @@ try {
     'audio poll after restart',
   );
   const recovered = await submit(38002);
+  const operator = query(
+    "SELECT id,access_token FROM users WHERE username='d-video-operator'",
+  ).split('|');
+  const confirm = async (payload, status) => {
+    const result = await fetch(base + '/api/task/cangyuan/reconcile', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + operator[1],
+        'New-Api-User': operator[0],
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(result.status, status);
+    assert.equal((await result.json()).success, status === 200);
+  };
+  const failedBound = {
+    audio: true,
+    task_id: bound.id,
+    task_row_id: boundRow,
+    provider_id: 'remote-bound',
+    confirmed_failed: true,
+    confirmed_unbilled: true,
+  };
+  assert.equal((await readTask(bound.id, 'speech')).status, 'queued');
+  await confirm(failedBound, 409);
+  query(
+    'UPDATE media_dispatches SET created_at=created_at-180 WHERE task_row_id=' +
+      boundRow,
+  );
+  await confirm({ ...failedBound, task_id: first.id }, 409);
+  await confirm({ ...failedBound, task_row_id: boundRow + 1 }, 409);
+  await confirm({ ...failedBound, provider_id: 'other' }, 409);
+  await confirm(
+    { ...failedBound, audio: false, confirmed_unbilled: false },
+    409,
+  );
+  await confirm({ ...failedBound, confirmed_unbilled: false }, 409);
+  await confirm({ ...failedBound, confirmed_rejected: true }, 409);
+  await confirm(
+    { ...failedBound, confirmed_result_url: 'https://files.test/fake' },
+    409,
+  );
+  assert.equal(
+    query("SELECT quota FROM users WHERE username='d-wallet-speech'"),
+    '8000',
+  );
+  await confirm(failedBound, 200);
+  await confirm(failedBound, 200);
+  assert.equal((await readTask(bound.id, 'speech')).status, 'failed');
+  assert.equal((await speech('bound')).id, bound.id);
+  assert.equal(calls.speech, 4);
+  assert.equal(
+    query("SELECT quota FROM users WHERE username='d-wallet-speech'"),
+    '10000',
+  );
+  assert.equal(
+    query(
+      'SELECT d.next_poll,a.money_applied,a.decision_quota FROM media_dispatches d JOIN task_accountings a ON a.task_row_id=d.task_row_id WHERE d.task_row_id=' +
+        boundRow,
+    ),
+    '0|t|0',
+  );
+  console.log(
+    'PASS MuseBoundFailureAfterRestart: lost credentials held, root matched order, one refund and retired lease',
+  );
   assert.equal(recovered.id, first.id);
   assert.equal(
     recovered.data.map((item) => item.text).join(''),
@@ -301,14 +409,8 @@ try {
   console.log(
     'PASS MuseSynchronousASR: text, JSON, verbose timestamps, multipart zero and replay',
   );
-  for (const input of ['failed', 'reject']) {
-    const failed = await speech(input);
-    assert.equal(failed.status, 'failed');
-    assert.equal((await speech(input)).id, failed.id);
-  }
-  const unknown = await speech('uncertain', 504);
   assert.equal((await speech('uncertain', 504)).id, unknown.id);
-  assert.equal(calls.speech, 3);
+  assert.equal(calls.speech, 4);
   const row = Number(
     query("SELECT id FROM tasks WHERE task_id='" + unknown.id + "'"),
   );
@@ -317,25 +419,15 @@ try {
     'UPDATE media_dispatches SET created_at=created_at-180 WHERE task_row_id=' +
       row,
   );
-  const operator = query(
-    "SELECT id,access_token FROM users WHERE username='d-video-operator'",
-  ).split('|');
-  const result = await fetch(base + '/api/task/cangyuan/reconcile', {
-    method: 'POST',
-    headers: {
-      Authorization: 'Bearer ' + operator[1],
-      'New-Api-User': operator[0],
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
+  await confirm(
+    {
       audio: true,
       task_id: unknown.id,
       task_row_id: row,
       confirmed_rejected: true,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
-  assert.equal(result.status, 200);
+    },
+    200,
+  );
   await waitFor(
     async () => (await readTask(unknown.id, 'speech')).status === 'failed',
     'confirmed rejection refund',
@@ -344,7 +436,7 @@ try {
     query(
       "SELECT quota,used_quota,request_count FROM users WHERE username='d-wallet-speech'",
     ),
-    '12000|0|3',
+    '12000|0|4',
   );
   assert.equal(
     query(
@@ -360,8 +452,8 @@ try {
     () =>
       query(
         "SELECT count(*) FROM logs WHERE model_name='d-wallet-speech' AND ABS(quota)=2000",
-      ) === '6',
-    'three charges and refunds',
+      ) === '8',
+    'four charges and refunds',
   );
   assert.equal(
     query(
