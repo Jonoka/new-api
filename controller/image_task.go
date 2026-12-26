@@ -339,7 +339,7 @@ func buildRelayImageTaskResponse(task *model.Task) gin.H {
 	}
 	if task.Status == model.TaskStatusSuccess && len(bytes.TrimSpace(task.Data)) > 0 {
 		var payload gin.H
-		if err := common.Unmarshal(task.Data, &payload); err == nil {
+		if err := common.Unmarshal(task.PublicData(), &payload); err == nil {
 			for key, value := range payload {
 				response[key] = value
 			}
