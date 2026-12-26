@@ -1,5 +1,7 @@
 # 开发文档
 
+- [沧元旧版 AUDIO 的 Muse 协议](cangyuan-audio.md)
+
 - [GPT-6, Codex custom tools and Gemini routing](../workflows/2026-12/25_relay_compatibility.md)
 
 - [扩展模块开发](extensions.md)：可信的一方页面默认使用 `native v1` 宿主原生 UI。

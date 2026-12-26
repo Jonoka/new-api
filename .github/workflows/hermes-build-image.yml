@@ -110,6 +110,9 @@ jobs:
       - name: Check Brotli request decoding
         run: go test ./middleware -run '^TestDecompressBrotliRequest$' -count=1 -v
 
+      - name: Check Muse audio protocol with synthetic TLS upstream
+        run: go test -race ./relay/channel/cangyuanaudio -count=1 -v
+
       - name: Check mapped GPT-6, Codex tools and native Gemini routes
         run: go test ./relay ./router ./relay/channel/openai ./relay/channel/codex ./service/openaicompat -run 'GPT6|CustomTool|CountTokens' -count=1 -v
 
