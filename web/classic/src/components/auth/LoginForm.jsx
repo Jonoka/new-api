@@ -177,10 +177,6 @@ const LoginForm = () => {
   };
 
   const onSubmitWeChatVerificationCode = async () => {
-    if (!challenge.ready) {
-      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
-      return;
-    }
     setWechatCodeSubmitLoading(true);
     try {
       const res = await API.get(

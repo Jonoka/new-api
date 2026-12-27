@@ -66,7 +66,6 @@ export function useAccountTurnstile(enabled, sitekey) {
         }}
         refreshExpired='auto'
         onExpire={clear}
-        onTimeout={clear}
         onError={() => {
           clear();
           setFailed(true);

@@ -126,11 +126,12 @@ const RegisterForm = () => {
       return {};
     }
   }, [statusState?.status]);
-  const passwordEnabled = status.register_enabled !== false && status.password_register_enabled !== false;
+  const registerEnabled = status.register_enabled !== false;
+  const passwordEnabled = registerEnabled && status.password_register_enabled !== false;
   const challenge = useAccountTurnstile(status.turnstile_check, status.turnstile_site_key);
   const hasCustomOAuthProviders =
     (status.custom_oauth_providers || []).length > 0;
-  const hasOAuthRegisterOptions = Boolean(
+  const hasOAuthRegisterOptions = registerEnabled && Boolean(
     status.github_oauth ||
       status.discord_oauth ||
       status.oidc_enabled ||

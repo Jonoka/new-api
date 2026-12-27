@@ -443,7 +443,8 @@ func sendVerification(c *gin.Context, purpose string) {
 	localPart := parts[0]
 	domainPart := parts[1]
 	common.OptionMapRWMutex.RLock()
-	restrictDomain, whitelist := common.EmailDomainRestrictionEnabled, common.EmailDomainWhitelist
+	restrictDomain := common.EmailDomainRestrictionEnabled
+	whitelist := append([]string(nil), common.EmailDomainWhitelist...)
 	restrictAlias := common.EmailAliasRestrictionEnabled
 	common.OptionMapRWMutex.RUnlock()
 	if restrictDomain {

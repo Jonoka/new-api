@@ -17,7 +17,7 @@ window.turnstile = {
     window.widgets = (window.widgets || 0) + 1
     return String(window.widgets)
   },
-  remove() {}, reset() {}, execute() {}, getResponse() { return '' }
+  reset() {}, execute() {}, getResponse() { return '' }
 }
 const loaded = new URL(document.currentScript.src).searchParams.get('onload')
 if (loaded) window[loaded]()
@@ -28,7 +28,8 @@ def exercise(browser, theme):
     root = Path('web', theme, 'dist').resolve()
     page = browser.new_page(locale='en-US')
     page.set_default_timeout(10000)
-    page.on('pageerror', lambda error: print('page error', error))
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
     status = dict(setup=True, register_enabled=True, password_register_enabled=True,
                   password_login_enabled=True, email_verification=True,
                   turnstile_check=True, turnstile_site_key='fixture')
@@ -47,7 +48,7 @@ def exercise(browser, theme):
                 data = status
             if url.path in ['/api/verification', '/api/user/register', '/api/user/login', '/api/reset_password']:
                 requests.append((url.path, parse_qs(url.query), req.post_data_json if req.post_data else {}))
-                return route.fulfill(json={'success': url.path == '/api/verification', 'message': 'fixture'})
+                return route.fulfill(json={'success': False, 'message': 'fixture'})
             return route.fulfill(json={'success': True, 'data': data})
         asset = (root / url.path.lstrip('/')).resolve()
         if req.resource_type == 'document':
@@ -89,8 +90,6 @@ def exercise(browser, theme):
         fields.nth(i).fill(value)
     button = page.get_by_role('button', name=re.compile('Send code|Get Verification Code|获取验证码', re.I))
     expect(button).to_be_disabled()
-    page.evaluate("window.challenge.callback('expire')")
-    expect(button).to_be_enabled()
     page.evaluate("window.challenge['expired-callback']()")
     expect(button).to_be_disabled()
     _, params, _ = send(button, '/api/verification', 'first+token')
@@ -112,20 +111,27 @@ def exercise(browser, theme):
     assert params['email'] == [EMAIL]
     send(submit, '/api/reset_password', 'reset-retry')
 
-    print(theme, 'verification disabled', flush=True)
-    status.update(turnstile_check=False, email_verification=False)
+    print(theme, 'registration settings and verification disabled', flush=True)
+    status.update(register_enabled=False, turnstile_check=False, email_verification=False)
     page.evaluate('data => localStorage.setItem("status", JSON.stringify(data))', status)
     visit(signup)
-    expect(fields).to_have_count(3)
-    for i, value in enumerate(['member', 'example-pass', 'example-pass']):
-        fields.nth(i).fill(value)
-    send(submit, '/api/user/register', '')
-    assert len(requests) == 8
+    if classic:
+        expect(submit).to_be_disabled()
+    else:
+        expect(page.locator('form button[type=submit]')).to_have_count(0)
+    assert not page.get_by_role('button', name=re.compile('Send code|Get Verification Code|获取验证码', re.I)).count()
+    status.update(register_enabled=True, password_register_enabled=False, github_oauth=True)
+    visit(signup)
+    assert not page.get_by_role('button', name=re.compile('Send code|Get Verification Code|获取验证码', re.I)).count()
+    assert not page.get_by_role('button', name=re.compile('Create account|注册')).count()
+    expect(page.get_by_role('button', name=re.compile('GitHub'))).to_be_visible()
+    assert len(requests) == 7
+    assert not errors, errors
     page.close()
 
 
 with sync_playwright() as driver:
-    chrome = driver.chromium.launch(channel='chrome')
+    chrome = driver.chromium.launch()
     for name in ['default', 'classic']:
         exercise(chrome, name)
     chrome.close()

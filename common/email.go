@@ -15,8 +15,9 @@ func SendEmail(subject string, receiver string, content string) error {
 	// Snapshot configuration before network I/O. Never write the fallback sender
 	// back into the global options while parallel deliveries are in progress.
 	OptionMapRWMutex.RLock()
-	server, port, implicitTLS := SMTPServer, SMTPPort, SMTPPort == 465 || SMTPSSLEnabled
+	server, port := SMTPServer, SMTPPort
 	from, account, password, name := SMTPFrom, SMTPAccount, SMTPToken, SystemName
+	implicitTLS := SMTPPort == 465 || SMTPSSLEnabled
 	login := SMTPForceAuthLogin || isOutlookServer(account) || slices.Contains(EmailLoginAuthServerList, server)
 	OptionMapRWMutex.RUnlock()
 	if from == "" {

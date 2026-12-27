@@ -106,9 +106,10 @@ export function SignUpForm({
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
   const oauthRegisterEnabled =
-    status?.oauth_register_enabled ??
-    status?.data?.oauth_register_enabled ??
-    true
+    registerEnabled &&
+    (status?.oauth_register_enabled ??
+      status?.data?.oauth_register_enabled ??
+      true)
   const hasWeChatLogin = Boolean(status?.wechat_login)
 
   const wechatQrCodeUrl = useMemo(() => {

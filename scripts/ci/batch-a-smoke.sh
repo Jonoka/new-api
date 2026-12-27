@@ -67,7 +67,10 @@ for attempt in $(seq 1 90); do
   fi
   sleep 2
 done
-test "$production_ready" = true
+if [ "$production_ready" != true ]; then
+  docker inspect --format 'container={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}{{if .State.Health}} health={{.State.Health.Status}}{{end}}' newapi-batch-a-smoke
+  exit 1
+fi
 test "$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}/{{.RestartCount}}' newapi-batch-a-smoke)" = running/healthy/0
 node -e 'const fs=require("node:fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(s.success!==true)process.exit(1)' "$RUNNER_TEMP/batch-a-production-status.json"
 test "$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('task_submissions','task_accountings','task_accounting_events','task_accounting_log_receipts','balance_cache_repairs')")" = 5
@@ -98,10 +101,14 @@ for start in 1 2; do
       ready=true
       break
     fi
+    if [ "$(docker inspect --format '{{.State.Status}}' newapi-batch-a-smoke)" != running ]; then
+      docker inspect --format 'candidate container={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' newapi-batch-a-smoke
+      break
+    fi
     sleep 2
   done
   if [ "$ready" != true ]; then
-    docker logs newapi-batch-a-smoke
+    docker inspect --format 'candidate container={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}{{if .State.Health}} health={{.State.Health.Status}}{{end}} restarts={{.RestartCount}}' newapi-batch-a-smoke
     exit 1
   fi
   test "$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}/{{.RestartCount}}' newapi-batch-a-smoke)" = running/healthy/0
