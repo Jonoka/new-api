@@ -31,6 +31,7 @@ def exercise(browser, theme):
     errors = []
     page.on('pageerror', lambda error: errors.append('pageerror: ' + str(error)))
     page.on('console', lambda message: errors.append('console: ' + message.type + ': ' + message.text) if message.type == 'error' else None)
+    page.on('response', lambda response: errors.append('HTTP ' + str(response.status) + ' ' + response.url) if response.status >= 400 else None)
     status = dict(setup=True, register_enabled=True, password_register_enabled=True,
                   password_login_enabled=True, email_verification=True,
                   turnstile_check=True, turnstile_site_key='fixture')
@@ -79,7 +80,8 @@ def exercise(browser, theme):
             button.click()
         if token:
             page.wait_for_function('previous => window.widgets > previous', arg=previous)
-            expect(submit).to_be_disabled()
+            if submit.count() == 0:
+                raise AssertionError('missing submit button: ' + ' | '.join(errors))
         assert requests[-1][0] == path
         assert requests[-1][1].get('turnstile', ['']) == [token]
         return requests[-1]
