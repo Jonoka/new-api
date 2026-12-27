@@ -737,93 +737,95 @@ const LoginForm = () => {
                   <span className='ml-3'>{t('使用 Passkey 登录')}</span>
                 </Button>
               )}
-              <Form className='space-y-3'>
-                <Form.Input
-                  field='username'
-                  label={t('用户名或邮箱')}
-                  placeholder={t('请输入您的用户名或邮箱地址')}
-                  name='username'
-                  onChange={(value) => handleChange('username', value)}
-                  prefix={<IconMail />}
-                />
+              {passwordEnabled && (
+                <Form className='space-y-3'>
+                  <Form.Input
+                    field='username'
+                    label={t('用户名或邮箱')}
+                    placeholder={t('请输入您的用户名或邮箱地址')}
+                    name='username'
+                    onChange={(value) => handleChange('username', value)}
+                    prefix={<IconMail />}
+                  />
 
-                <Form.Input
-                  field='password'
-                  label={t('密码')}
-                  placeholder={t('请输入您的密码')}
-                  name='password'
-                  mode='password'
-                  onChange={(value) => handleChange('password', value)}
-                  prefix={<IconLock />}
-                />
+                  <Form.Input
+                    field='password'
+                    label={t('密码')}
+                    placeholder={t('请输入您的密码')}
+                    name='password'
+                    mode='password'
+                    onChange={(value) => handleChange('password', value)}
+                    prefix={<IconLock />}
+                  />
 
-                {(hasUserAgreement || hasPrivacyPolicy) && (
-                  <div className='pt-4'>
-                    <Checkbox
-                      checked={agreedToTerms}
-                      onChange={(e) => setAgreedToTerms(e.target.checked)}
+                  {(hasUserAgreement || hasPrivacyPolicy) && (
+                    <div className='pt-4'>
+                      <Checkbox
+                        checked={agreedToTerms}
+                        onChange={(e) => setAgreedToTerms(e.target.checked)}
+                      >
+                        <Text size='small' className='text-gray-600'>
+                          {t('我已阅读并同意')}
+                          {hasUserAgreement && (
+                            <>
+                              <a
+                                href='/user-agreement'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                className='text-blue-600 hover:text-blue-800 mx-1'
+                              >
+                                {t('用户协议')}
+                              </a>
+                            </>
+                          )}
+                          {hasUserAgreement && hasPrivacyPolicy && t('和')}
+                          {hasPrivacyPolicy && (
+                            <>
+                              <a
+                                href='/privacy-policy'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                className='text-blue-600 hover:text-blue-800 mx-1'
+                              >
+                                {t('隐私政策')}
+                              </a>
+                            </>
+                          )}
+                        </Text>
+                      </Checkbox>
+                    </div>
+                  )}
+
+                  <div className='space-y-2 pt-2'>
+                    <Button
+                      theme='solid'
+                      className='w-full !rounded-full'
+                      type='primary'
+                      htmlType='submit'
+                      onClick={handleSubmit}
+                      loading={loginLoading}
+                      disabled={
+                        !passwordEnabled ||
+                        !challenge.ready ||
+                        ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms)
+                      }
                     >
-                      <Text size='small' className='text-gray-600'>
-                        {t('我已阅读并同意')}
-                        {hasUserAgreement && (
-                          <>
-                            <a
-                              href='/user-agreement'
-                              target='_blank'
-                              rel='noopener noreferrer'
-                              className='text-blue-600 hover:text-blue-800 mx-1'
-                            >
-                              {t('用户协议')}
-                            </a>
-                          </>
-                        )}
-                        {hasUserAgreement && hasPrivacyPolicy && t('和')}
-                        {hasPrivacyPolicy && (
-                          <>
-                            <a
-                              href='/privacy-policy'
-                              target='_blank'
-                              rel='noopener noreferrer'
-                              className='text-blue-600 hover:text-blue-800 mx-1'
-                            >
-                              {t('隐私政策')}
-                            </a>
-                          </>
-                        )}
-                      </Text>
-                    </Checkbox>
+                      {t('继续')}
+                    </Button>
+
+                    <Button
+                      theme='borderless'
+                      type='tertiary'
+                      className='w-full !rounded-full'
+                      disabled={!passwordEnabled}
+                      onClick={handleResetPasswordClick}
+                      loading={resetPasswordLoading}
+                    >
+                      {t('忘记密码？')}
+                    </Button>
                   </div>
-                )}
-
-                <div className='space-y-2 pt-2'>
-                  <Button
-                    theme='solid'
-                    className='w-full !rounded-full'
-                    type='primary'
-                    htmlType='submit'
-                    onClick={handleSubmit}
-                    loading={loginLoading}
-                    disabled={
-                      !passwordEnabled ||
-                      !challenge.ready ||
-                      ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms)
-                    }
-                  >
-                    {t('继续')}
-                  </Button>
-
-                  <Button
-                    theme='borderless'
-                    type='tertiary'
-                    className='w-full !rounded-full'
-                    disabled={!passwordEnabled}
-                    onClick={handleResetPasswordClick}
-                    loading={resetPasswordLoading}
-                  >
-                    {t('忘记密码？')}
-                  </Button>
-                </div>
-              </Form>
+                </Form>
+              )}
 
               {hasOAuthLoginOptions && (
                 <>

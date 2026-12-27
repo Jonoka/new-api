@@ -178,6 +178,7 @@ jobs:
       - name: Exercise both built account flows with mock APIs
         run: |
           python3 -m pip install --quiet playwright==1.56.0
+          python3 -m playwright install --with-deps chromium
           python3 scripts/ci/account-email.py
 
       - name: Run Go tests

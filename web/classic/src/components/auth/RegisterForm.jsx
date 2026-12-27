@@ -571,128 +571,130 @@ const RegisterForm = () => {
               </Title>
             </div>
             <div className='px-2 py-8'>
-              <Form className='space-y-3'>
-                <Form.Input
-                  field='username'
-                  label={t('用户名')}
-                  placeholder={t('请输入用户名')}
-                  name='username'
-                  onChange={(value) => handleChange('username', value)}
-                  prefix={<IconUser />}
-                />
+              {passwordEnabled && (
+                <Form className='space-y-3'>
+                  <Form.Input
+                    field='username'
+                    label={t('用户名')}
+                    placeholder={t('请输入用户名')}
+                    name='username'
+                    onChange={(value) => handleChange('username', value)}
+                    prefix={<IconUser />}
+                  />
 
-                <Form.Input
-                  field='password'
-                  label={t('密码')}
-                  placeholder={t('输入密码，最短 8 位，最长 20 位')}
-                  name='password'
-                  mode='password'
-                  onChange={(value) => handleChange('password', value)}
-                  prefix={<IconLock />}
-                />
+                  <Form.Input
+                    field='password'
+                    label={t('密码')}
+                    placeholder={t('输入密码，最短 8 位，最长 20 位')}
+                    name='password'
+                    mode='password'
+                    onChange={(value) => handleChange('password', value)}
+                    prefix={<IconLock />}
+                  />
 
-                <Form.Input
-                  field='password2'
-                  label={t('确认密码')}
-                  placeholder={t('确认密码')}
-                  name='password2'
-                  mode='password'
-                  onChange={(value) => handleChange('password2', value)}
-                  prefix={<IconLock />}
-                />
+                  <Form.Input
+                    field='password2'
+                    label={t('确认密码')}
+                    placeholder={t('确认密码')}
+                    name='password2'
+                    mode='password'
+                    onChange={(value) => handleChange('password2', value)}
+                    prefix={<IconLock />}
+                  />
 
-                {showEmailVerification && (
-                  <>
-                    <Form.Input
-                      field='email'
-                      label={t('邮箱')}
-                      placeholder={t('输入邮箱地址')}
-                      name='email'
-                      type='email'
-                      onChange={(value) => handleChange('email', value)}
-                      prefix={<IconMail />}
-                      suffix={
-                        <Button
-                          htmlType='button'
-                          onClick={sendVerificationCode}
-                          loading={verificationCodeLoading}
-                          disabled={!passwordEnabled || !challenge.ready || disableButton || verificationCodeLoading}
-                        >
-                          {disableButton
-                            ? `${t('重新发送')} (${countdown})`
-                            : t('获取验证码')}
-                        </Button>
+                  {showEmailVerification && (
+                    <>
+                      <Form.Input
+                        field='email'
+                        label={t('邮箱')}
+                        placeholder={t('输入邮箱地址')}
+                        name='email'
+                        type='email'
+                        onChange={(value) => handleChange('email', value)}
+                        prefix={<IconMail />}
+                        suffix={
+                          <Button
+                            htmlType='button'
+                            onClick={sendVerificationCode}
+                            loading={verificationCodeLoading}
+                            disabled={!passwordEnabled || !challenge.ready || disableButton || verificationCodeLoading}
+                          >
+                            {disableButton
+                              ? `${t('重新发送')} (${countdown})`
+                              : t('获取验证码')}
+                          </Button>
+                        }
+                      />
+                      <Form.Input
+                        field='verification_code'
+                        label={t('验证码')}
+                        placeholder={t('输入验证码')}
+                        name='verification_code'
+                        onChange={(value) =>
+                          handleChange('verification_code', value)
+                        }
+                        prefix={<IconKey />}
+                      />
+                    </>
+                  )}
+
+                  {(hasUserAgreement || hasPrivacyPolicy) && (
+                    <div className='pt-4'>
+                      <Checkbox
+                        checked={agreedToTerms}
+                        onChange={(e) => setAgreedToTerms(e.target.checked)}
+                      >
+                        <Text size='small' className='text-gray-600'>
+                          {t('我已阅读并同意')}
+                          {hasUserAgreement && (
+                            <>
+                              <a
+                                href='/user-agreement'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                className='text-blue-600 hover:text-blue-800 mx-1'
+                              >
+                                {t('用户协议')}
+                              </a>
+                            </>
+                          )}
+                          {hasUserAgreement && hasPrivacyPolicy && t('和')}
+                          {hasPrivacyPolicy && (
+                            <>
+                              <a
+                                href='/privacy-policy'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                className='text-blue-600 hover:text-blue-800 mx-1'
+                              >
+                                {t('隐私政策')}
+                              </a>
+                            </>
+                          )}
+                        </Text>
+                      </Checkbox>
+                    </div>
+                  )}
+
+                  <div className='space-y-2 pt-2'>
+                    <Button
+                      theme='solid'
+                      className='w-full !rounded-full'
+                      type='primary'
+                      htmlType='submit'
+                      onClick={handleSubmit}
+                      loading={registerLoading}
+                      disabled={
+                        !passwordEnabled ||
+                        !challenge.ready ||
+                        ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms)
                       }
-                    />
-                    <Form.Input
-                      field='verification_code'
-                      label={t('验证码')}
-                      placeholder={t('输入验证码')}
-                      name='verification_code'
-                      onChange={(value) =>
-                        handleChange('verification_code', value)
-                      }
-                      prefix={<IconKey />}
-                    />
-                  </>
-                )}
-
-                {(hasUserAgreement || hasPrivacyPolicy) && (
-                  <div className='pt-4'>
-                    <Checkbox
-                      checked={agreedToTerms}
-                      onChange={(e) => setAgreedToTerms(e.target.checked)}
                     >
-                      <Text size='small' className='text-gray-600'>
-                        {t('我已阅读并同意')}
-                        {hasUserAgreement && (
-                          <>
-                            <a
-                              href='/user-agreement'
-                              target='_blank'
-                              rel='noopener noreferrer'
-                              className='text-blue-600 hover:text-blue-800 mx-1'
-                            >
-                              {t('用户协议')}
-                            </a>
-                          </>
-                        )}
-                        {hasUserAgreement && hasPrivacyPolicy && t('和')}
-                        {hasPrivacyPolicy && (
-                          <>
-                            <a
-                              href='/privacy-policy'
-                              target='_blank'
-                              rel='noopener noreferrer'
-                              className='text-blue-600 hover:text-blue-800 mx-1'
-                            >
-                              {t('隐私政策')}
-                            </a>
-                          </>
-                        )}
-                      </Text>
-                    </Checkbox>
+                      {t('注册')}
+                    </Button>
                   </div>
-                )}
-
-                <div className='space-y-2 pt-2'>
-                  <Button
-                    theme='solid'
-                    className='w-full !rounded-full'
-                    type='primary'
-                    htmlType='submit'
-                    onClick={handleSubmit}
-                    loading={registerLoading}
-                    disabled={
-                      !passwordEnabled ||
-                      !challenge.ready ||
-                      ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms)
-                    }
-                  >
-                    {t('注册')}
-                  </Button>
-                </div>
-              </Form>
+                </Form>
+              )}
 
               {hasOAuthRegisterOptions && (
                 <>

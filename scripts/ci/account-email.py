@@ -115,10 +115,7 @@ def exercise(browser, theme):
     status.update(register_enabled=False, turnstile_check=False, email_verification=False)
     page.evaluate('data => localStorage.setItem("status", JSON.stringify(data))', status)
     visit(signup)
-    if classic:
-        expect(submit).to_be_disabled()
-    else:
-        expect(page.locator('form button[type=submit]')).to_have_count(0)
+    expect(page.locator('form button[type=submit]')).to_have_count(0)
     assert not page.get_by_role('button', name=re.compile('Send code|Get Verification Code|获取验证码', re.I)).count()
     status.update(register_enabled=True, password_register_enabled=False, github_oauth=True)
     visit(signup)
