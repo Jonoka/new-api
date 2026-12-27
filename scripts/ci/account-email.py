@@ -17,7 +17,7 @@ window.turnstile = {
     window.widgets = (window.widgets || 0) + 1
     return String(window.widgets)
   },
-  reset() {}, execute() {}, getResponse() { return '' }
+  remove() {}, reset() {}, execute() {}, getResponse() { return '' }
 }
 const loaded = new URL(document.currentScript.src).searchParams.get('onload')
 if (loaded) window[loaded]()
