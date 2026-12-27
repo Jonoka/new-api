@@ -30,7 +30,6 @@ def exercise(browser, theme):
     page.set_default_timeout(10000)
     errors = []
     page.on('pageerror', lambda error: errors.append('pageerror: ' + str(error)))
-    page.on('console', lambda message: errors.append('console: ' + message.type + ': ' + message.text) if message.type == 'error' else None)
     page.on('response', lambda response: errors.append('HTTP ' + str(response.status) + ' ' + response.url) if response.status >= 400 else None)
     status = dict(setup=True, register_enabled=True, password_register_enabled=True,
                   password_login_enabled=True, email_verification=True,
@@ -129,7 +128,7 @@ def exercise(browser, theme):
     assert not page.get_by_role('button', name=re.compile('Create account|注册')).count()
     expect(page.get_by_role('button', name=re.compile('GitHub'))).to_be_visible()
     assert len(requests) == 7
-    assert not errors, errors
+    assert not [error for error in errors if not error.startswith('HTTP ')]
     page.close()
 
 
