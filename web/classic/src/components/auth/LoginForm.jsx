@@ -40,7 +40,7 @@ import {
   buildAssertionResult,
   isPasskeySupported,
 } from '../../helpers';
-import Turnstile from 'react-turnstile';
+import { useAccountTurnstile } from '../../hooks/common/useAccountTurnstile';
 import {
   Button,
   Card,
@@ -85,9 +85,6 @@ const LoginForm = () => {
   const [submitted, setSubmitted] = useState(false);
   const [userState, userDispatch] = useContext(UserContext);
   const [statusState] = useContext(StatusContext);
-  const [turnstileEnabled, setTurnstileEnabled] = useState(false);
-  const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
-  const [turnstileToken, setTurnstileToken] = useState('');
   const [showWeChatLoginModal, setShowWeChatLoginModal] = useState(false);
   const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [wechatLoading, setWechatLoading] = useState(false);
@@ -131,6 +128,8 @@ const LoginForm = () => {
       return {};
     }
   }, [statusState?.status]);
+  const passwordEnabled = status.password_login_enabled !== false;
+  const challenge = useAccountTurnstile(status.turnstile_check, status.turnstile_site_key);
   const hasCustomOAuthProviders =
     (status.custom_oauth_providers || []).length > 0;
   const hasOAuthLoginOptions = Boolean(
@@ -144,11 +143,6 @@ const LoginForm = () => {
   );
 
   useEffect(() => {
-    if (status?.turnstile_check) {
-      setTurnstileEnabled(true);
-      setTurnstileSiteKey(status.turnstile_site_key);
-    }
-
     // 从 status 获取用户协议和隐私政策的启用状态
     setHasUserAgreement(status?.user_agreement_enabled || false);
     setHasPrivacyPolicy(status?.privacy_policy_enabled || false);
@@ -183,10 +177,6 @@ const LoginForm = () => {
   };
 
   const onSubmitWeChatVerificationCode = async () => {
-    if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
-      return;
-    }
     setWechatCodeSubmitLoading(true);
     try {
       const res = await API.get(
@@ -216,12 +206,14 @@ const LoginForm = () => {
   }
 
   async function handleSubmit(e) {
+    if (!passwordEnabled) return;
     if ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms) {
       showInfo(t('请先阅读并同意用户协议和隐私政策'));
       return;
     }
-    if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+    const turnstileToken = challenge.consume();
+    if (turnstileToken === null) {
+      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setSubmitted(true);
@@ -229,7 +221,7 @@ const LoginForm = () => {
     try {
       if (username && password) {
         const res = await API.post(
-          `/api/user/login?turnstile=${turnstileToken}`,
+          `/api/user/login?turnstile=${encodeURIComponent(turnstileToken)}`,
           {
             username,
             password,
@@ -651,6 +643,7 @@ const LoginForm = () => {
                   type='primary'
                   className='w-full h-12 flex items-center justify-center bg-black text-white !rounded-full hover:bg-gray-800 transition-colors'
                   icon={<IconMail size='large' />}
+                  disabled={!passwordEnabled}
                   onClick={handleEmailLoginClick}
                   loading={emailLoginLoading}
                 >
@@ -696,7 +689,7 @@ const LoginForm = () => {
                 </div>
               )}
 
-              {!status.self_use_mode_enabled && (
+              {!status.self_use_mode_enabled && status.register_enabled !== false && (
                 <div className='mt-6 text-center text-sm'>
                   <Text>
                     {t('没有账户？')}{' '}
@@ -744,90 +737,95 @@ const LoginForm = () => {
                   <span className='ml-3'>{t('使用 Passkey 登录')}</span>
                 </Button>
               )}
-              <Form className='space-y-3'>
-                <Form.Input
-                  field='username'
-                  label={t('用户名或邮箱')}
-                  placeholder={t('请输入您的用户名或邮箱地址')}
-                  name='username'
-                  onChange={(value) => handleChange('username', value)}
-                  prefix={<IconMail />}
-                />
+              {passwordEnabled && (
+                <Form className='space-y-3'>
+                  <Form.Input
+                    field='username'
+                    label={t('用户名或邮箱')}
+                    placeholder={t('请输入您的用户名或邮箱地址')}
+                    name='username'
+                    onChange={(value) => handleChange('username', value)}
+                    prefix={<IconMail />}
+                  />
 
-                <Form.Input
-                  field='password'
-                  label={t('密码')}
-                  placeholder={t('请输入您的密码')}
-                  name='password'
-                  mode='password'
-                  onChange={(value) => handleChange('password', value)}
-                  prefix={<IconLock />}
-                />
+                  <Form.Input
+                    field='password'
+                    label={t('密码')}
+                    placeholder={t('请输入您的密码')}
+                    name='password'
+                    mode='password'
+                    onChange={(value) => handleChange('password', value)}
+                    prefix={<IconLock />}
+                  />
 
-                {(hasUserAgreement || hasPrivacyPolicy) && (
-                  <div className='pt-4'>
-                    <Checkbox
-                      checked={agreedToTerms}
-                      onChange={(e) => setAgreedToTerms(e.target.checked)}
+                  {(hasUserAgreement || hasPrivacyPolicy) && (
+                    <div className='pt-4'>
+                      <Checkbox
+                        checked={agreedToTerms}
+                        onChange={(e) => setAgreedToTerms(e.target.checked)}
+                      >
+                        <Text size='small' className='text-gray-600'>
+                          {t('我已阅读并同意')}
+                          {hasUserAgreement && (
+                            <>
+                              <a
+                                href='/user-agreement'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                className='text-blue-600 hover:text-blue-800 mx-1'
+                              >
+                                {t('用户协议')}
+                              </a>
+                            </>
+                          )}
+                          {hasUserAgreement && hasPrivacyPolicy && t('和')}
+                          {hasPrivacyPolicy && (
+                            <>
+                              <a
+                                href='/privacy-policy'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                className='text-blue-600 hover:text-blue-800 mx-1'
+                              >
+                                {t('隐私政策')}
+                              </a>
+                            </>
+                          )}
+                        </Text>
+                      </Checkbox>
+                    </div>
+                  )}
+
+                  <div className='space-y-2 pt-2'>
+                    <Button
+                      theme='solid'
+                      className='w-full !rounded-full'
+                      type='primary'
+                      htmlType='submit'
+                      onClick={handleSubmit}
+                      loading={loginLoading}
+                      disabled={
+                        !passwordEnabled ||
+                        !challenge.ready ||
+                        ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms)
+                      }
                     >
-                      <Text size='small' className='text-gray-600'>
-                        {t('我已阅读并同意')}
-                        {hasUserAgreement && (
-                          <>
-                            <a
-                              href='/user-agreement'
-                              target='_blank'
-                              rel='noopener noreferrer'
-                              className='text-blue-600 hover:text-blue-800 mx-1'
-                            >
-                              {t('用户协议')}
-                            </a>
-                          </>
-                        )}
-                        {hasUserAgreement && hasPrivacyPolicy && t('和')}
-                        {hasPrivacyPolicy && (
-                          <>
-                            <a
-                              href='/privacy-policy'
-                              target='_blank'
-                              rel='noopener noreferrer'
-                              className='text-blue-600 hover:text-blue-800 mx-1'
-                            >
-                              {t('隐私政策')}
-                            </a>
-                          </>
-                        )}
-                      </Text>
-                    </Checkbox>
+                      {t('继续')}
+                    </Button>
+
+                    <Button
+                      theme='borderless'
+                      type='tertiary'
+                      className='w-full !rounded-full'
+                      disabled={!passwordEnabled}
+                      onClick={handleResetPasswordClick}
+                      loading={resetPasswordLoading}
+                    >
+                      {t('忘记密码？')}
+                    </Button>
                   </div>
-                )}
-
-                <div className='space-y-2 pt-2'>
-                  <Button
-                    theme='solid'
-                    className='w-full !rounded-full'
-                    type='primary'
-                    htmlType='submit'
-                    onClick={handleSubmit}
-                    loading={loginLoading}
-                    disabled={
-                      (hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms
-                    }
-                  >
-                    {t('继续')}
-                  </Button>
-
-                  <Button
-                    theme='borderless'
-                    type='tertiary'
-                    className='w-full !rounded-full'
-                    onClick={handleResetPasswordClick}
-                    loading={resetPasswordLoading}
-                  >
-                    {t('忘记密码？')}
-                  </Button>
-                </div>
-              </Form>
+                </Form>
+              )}
 
               {hasOAuthLoginOptions && (
                 <>
@@ -849,7 +847,7 @@ const LoginForm = () => {
                 </>
               )}
 
-              {!status.self_use_mode_enabled && (
+              {!status.self_use_mode_enabled && status.register_enabled !== false && (
                 <div className='mt-6 text-center text-sm'>
                   <Text>
                     {t('没有账户？')}{' '}
@@ -958,6 +956,7 @@ const LoginForm = () => {
         style={{ top: '50%', left: '-120px' }}
       />
       <div className='w-full max-w-sm mt-[60px]'>
+        {!passwordEnabled && <p role='status'>{t('管理员关闭了密码登录')}</p>}
         {showEmailLogin ||
         !hasOAuthLoginOptions
           ? renderEmailLoginForm()
@@ -965,14 +964,9 @@ const LoginForm = () => {
         {renderWeChatLoginModal()}
         {render2FAModal()}
 
-        {turnstileEnabled && (
+        {passwordEnabled && challenge.widget && (
           <div className='flex justify-center mt-6'>
-            <Turnstile
-              sitekey={turnstileSiteKey}
-              onVerify={(token) => {
-                setTurnstileToken(token);
-              }}
-            />
+            {challenge.widget}
           </div>
         )}
       </div>

@@ -16,12 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 
 declare global {
   interface Window {
     turnstile?: {
-      render: (element: HTMLElement, options: Record<string, unknown>) => void
+      render: (element: HTMLElement, options: Record<string, unknown>) => string
+      remove: (widgetId: string) => void
     }
   }
 }
@@ -39,38 +44,93 @@ export function Turnstile({
   onExpire,
   className,
 }: TurnstileProps) {
+  const { t } = useTranslation()
   const ref = useRef<HTMLDivElement | null>(null)
 
+  const [failed, setFailed] = useState(false)
+  const callbacks = useRef({ onVerify, onExpire })
   useEffect(() => {
+    callbacks.current = { onVerify, onExpire }
+  }, [onVerify, onExpire])
+
+  useEffect(() => {
+    if (!siteKey || failed) return
+    let active = true
+    let widgetId: string | undefined
+    let script: HTMLScriptElement | null = null
+    const expire = () => {
+      if (active) callbacks.current.onExpire?.()
+    }
+    const fail = () => {
+      if (!active) return
+      expire()
+      setFailed(true)
+    }
+    const scriptError = () => {
+      script?.remove()
+      fail()
+    }
     const render = () => {
-      if (!ref.current || !window.turnstile) return
+      if (!active || !ref.current) return
+      if (!window.turnstile) return scriptError()
       try {
-        window.turnstile.render(ref.current, {
+        widgetId = window.turnstile.render(ref.current, {
           sitekey: siteKey,
-          callback: (token: string) => onVerify(token),
-          'error-callback': () => onExpire?.(),
-          'expired-callback': () => onExpire?.(),
+          callback: (token: string) => {
+            if (active) callbacks.current.onVerify(token)
+          },
+          'error-callback': fail,
+          'refresh-expired': 'auto',
+          'expired-callback': expire,
+          'timeout-callback': expire,
         })
       } catch {
-        /* empty */
+        fail()
       }
     }
 
     if (window.turnstile) {
       render()
-      return
+    } else {
+      // A previous page may have started loading the script before navigation.
+      script = document.querySelector<HTMLScriptElement>('#cf-turnstile')
+      if (!script) {
+        script = document.createElement('script')
+        script.id = 'cf-turnstile'
+        script.src =
+          'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+        script.async = true
+        script.defer = true
+        document.head.appendChild(script)
+      }
+      script.addEventListener('error', scriptError, { once: true })
+      script.addEventListener('load', render, { once: true })
     }
-    const scriptId = 'cf-turnstile'
-    if (document.getElementById(scriptId)) return
-    const s = document.createElement('script')
-    s.id = scriptId
-    s.src =
-      'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-    s.async = true
-    s.defer = true
-    s.onload = () => render()
-    document.head.appendChild(s)
-  }, [siteKey, onVerify, onExpire])
+    return () => {
+      active = false
+      script?.removeEventListener('error', scriptError)
+      script?.removeEventListener('load', render)
+      if (widgetId) window.turnstile?.remove(widgetId)
+    }
+  }, [siteKey, failed])
+
+  if (!siteKey) {
+    return (
+      <Alert variant='destructive'>
+        <AlertDescription>
+          {t('Turnstile is enabled but site key is empty.')}
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
+  if (failed) {
+    return (
+      <Button type='button' variant='outline' onClick={() => setFailed(false)}>
+        {t('Retry')}
+      </Button>
+    )
+  }
 
   return <div ref={ref} className={className} />
 }

@@ -1,14 +1,16 @@
 package controller
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -19,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestStatus(c *gin.Context) {
@@ -362,8 +365,66 @@ func GetHomePageContent(c *gin.Context) {
 	return
 }
 
+const maxAccountEmails = 32
+
+var accountEmailSlots = semaphore.NewWeighted(maxAccountEmails)
+var sendAccountEmail = common.SendEmail
+
+// Drain after HTTP shutdown, before closing the database.
+func WaitForAccountEmails(ctx context.Context) error {
+	if err := accountEmailSlots.Acquire(ctx, maxAccountEmails); err != nil {
+		return err
+	}
+	accountEmailSlots.Release(maxAccountEmails)
+	return nil
+}
+
+// Do not expose account existence or provider latency through the response.
+// Workers receive only copied values, never the pooled Gin context.
+func dispatchAccountEmail(c *gin.Context, deliver func()) {
+	if !accountEmailSlots.TryAcquire(1) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": i18n.T(c, i18n.MsgRetryLater)})
+		return
+	}
+	go func() {
+		defer accountEmailSlots.Release(1)
+		defer func() {
+			if recover() != nil {
+				common.SysError("Account email worker panicked")
+			}
+		}()
+		deliver()
+	}()
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+}
+
+func emailBindPurpose(userID int) string {
+	return fmt.Sprintf("bind:%d:", userID)
+}
+
+func SendEmailBindVerification(c *gin.Context) {
+	if c.GetInt("id") <= 0 {
+		common.ApiErrorI18n(c, i18n.MsgAuthNotLoggedIn)
+		return
+	}
+	sendVerification(c, emailBindPurpose(c.GetInt("id")))
+}
+
 func SendEmailVerification(c *gin.Context) {
-	email := c.Query("email")
+	required, disabled := passwordRegistrationPolicy()
+	if disabled != "" {
+		common.ApiErrorI18n(c, disabled)
+		return
+	}
+	if !required {
+		common.ApiErrorI18n(c, i18n.MsgFeatureDisabled)
+		return
+	}
+	sendVerification(c, common.EmailVerificationPurpose)
+}
+
+func sendVerification(c *gin.Context, purpose string) {
+	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -381,10 +442,15 @@ func SendEmailVerification(c *gin.Context) {
 	}
 	localPart := parts[0]
 	domainPart := parts[1]
-	if common.EmailDomainRestrictionEnabled {
+	common.OptionMapRWMutex.RLock()
+	restrictDomain := common.EmailDomainRestrictionEnabled
+	whitelist := append([]string(nil), common.EmailDomainWhitelist...)
+	restrictAlias := common.EmailAliasRestrictionEnabled
+	common.OptionMapRWMutex.RUnlock()
+	if restrictDomain {
 		allowed := false
-		for _, domain := range common.EmailDomainWhitelist {
-			if domainPart == domain {
+		for _, domain := range whitelist {
+			if strings.EqualFold(domainPart, strings.TrimSpace(domain)) {
 				allowed = true
 				break
 			}
@@ -397,7 +463,7 @@ func SendEmailVerification(c *gin.Context) {
 			return
 		}
 	}
-	if common.EmailAliasRestrictionEnabled {
+	if restrictAlias {
 		containsSpecialSymbols := strings.Contains(localPart, "+") || strings.Contains(localPart, ".")
 		if containsSpecialSymbols {
 			c.JSON(http.StatusOK, gin.H{
@@ -408,57 +474,80 @@ func SendEmailVerification(c *gin.Context) {
 		}
 	}
 
-	if model.IsEmailAlreadyTaken(email) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "邮箱地址已被占用",
-		})
-		return
-	}
-	code := common.GenerateVerificationCode(6)
-	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
-	subject := fmt.Sprintf("%s邮箱验证邮件", common.SystemName)
-	content := fmt.Sprintf("<p>您好，你正在进行%s邮箱验证。</p>"+
-		"<p>您的验证码为: <strong>%s</strong></p>"+
-		"<p>验证码 %d 分钟内有效，如果不是本人操作，请忽略。</p>", common.SystemName, code, common.VerificationValidMinutes)
-	err := common.SendEmail(subject, email, content)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
+	dispatchAccountEmail(c, func() {
+		count, err := model.CountUsersByEmail(email)
+		if err != nil {
+			common.SysError("Verification email lookup failed")
+			return
+		}
+		if count > 0 {
+			return
+		}
+		if purpose == common.EmailVerificationPurpose {
+			if required, disabled := passwordRegistrationPolicy(); disabled != "" || !required {
+				return
+			}
+		}
+		common.OptionMapRWMutex.RLock()
+		name := common.SystemName
+		common.OptionMapRWMutex.RUnlock()
+		code := common.GenerateVerificationCode(6)
+		subject := fmt.Sprintf("%s邮箱验证邮件", name)
+		content := fmt.Sprintf("<p>您好，你正在进行%s邮箱验证。</p>"+
+			"<p>您的验证码为: <strong>%s</strong></p>"+
+			"<p>验证码 %d 分钟内有效，如果不是本人操作，请忽略。</p>", name, code, common.VerificationValidMinutes)
+		deliverAccountCode(email, email, purpose, code, subject, content)
 	})
-	return
+}
+
+func deliverAccountCode(key, recipient, purpose, code, subject, content string) {
+	common.RegisterVerificationCodeWithKey(key, code, purpose)
+	// A failed delivery may already have been superseded by another request.
+	delivered := false
+	defer func() {
+		if !delivered {
+			common.ConsumeCodeWithKey(key, code, purpose)
+		}
+	}()
+	if err := sendAccountEmail(subject, recipient, content); err != nil {
+		common.SysError(fmt.Sprintf("Account email delivery failed (%T)", err))
+		return
+	}
+	delivered = true
 }
 
 func SendPasswordResetEmail(c *gin.Context) {
-	email := c.Query("email")
-	if err := common.Validate.Var(email, "required,email"); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "无效的参数",
-		})
+	if !requirePasswordLogin(c) {
 		return
 	}
-	if model.IsEmailAlreadyTaken(email) {
+	email := model.NormalizeEmail(c.Query("email"))
+	if err := common.Validate.Var(email, "required,email"); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	dispatchAccountEmail(c, func() {
+		user, err := model.GetUniqueUserByEmail(email)
+		if err != nil {
+			if !errors.Is(err, model.ErrEmailNotFound) {
+				common.SysError("Password reset email lookup failed")
+			}
+			return
+		}
+		common.OptionMapRWMutex.RLock()
+		enabled, address, name := common.PasswordLoginEnabled, system_setting.ServerAddress, common.SystemName
+		common.OptionMapRWMutex.RUnlock()
+		if !enabled {
+			return
+		}
+		stored := model.NormalizeEmail(user.Email)
 		code := common.GenerateVerificationCode(0)
-		common.RegisterVerificationCodeWithKey(email, code, common.PasswordResetPurpose)
-		link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", system_setting.ServerAddress, email, code)
-		subject := fmt.Sprintf("%s密码重置", common.SystemName)
+		link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", address, url.QueryEscape(stored), url.QueryEscape(code))
+		subject := fmt.Sprintf("%s密码重置", name)
 		content := fmt.Sprintf("<p>您好，你正在进行%s密码重置。</p>"+
 			"<p>点击 <a href='%s'>此处</a> 进行密码重置。</p>"+
 			"<p>如果链接无法点击，请尝试点击下面的链接或将其复制到浏览器中打开：<br> %s </p>"+
-			"<p>重置链接 %d 分钟内有效，如果不是本人操作，请忽略。</p>", common.SystemName, link, link, common.VerificationValidMinutes)
-		err := common.SendEmail(subject, email, content)
-		if err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("failed to send password reset email to %s: %s", email, err.Error()))
-		}
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
+			"<p>重置链接 %d 分钟内有效，如果不是本人操作，请忽略。</p>", name, link, link, common.VerificationValidMinutes)
+		deliverAccountCode(stored, strings.TrimSpace(user.Email), common.PasswordResetPurpose, code, subject, content)
 	})
 }
 
@@ -468,29 +557,29 @@ type PasswordResetRequest struct {
 }
 
 func ResetPassword(c *gin.Context) {
-	var req PasswordResetRequest
-	err := json.NewDecoder(c.Request.Body).Decode(&req)
-	if req.Email == "" || req.Token == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "无效的参数",
-		})
+	if !requirePasswordLogin(c) {
 		return
 	}
-	if !common.VerifyCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "重置链接非法或已过期",
-		})
+	var req PasswordResetRequest
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	req.Email = model.NormalizeEmail(req.Email)
+	if req.Email == "" || req.Token == "" || !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
+		common.ApiErrorI18n(c, i18n.MsgUserPasswordResetLinkInvalid)
 		return
 	}
 	password := common.GenerateVerificationCode(12)
-	err = model.ResetUserPasswordByEmail(req.Email, password)
+	err := model.ResetUserPasswordByEmail(req.Email, password)
+	if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {
+		common.ApiErrorI18n(c, i18n.MsgUserPasswordResetLinkInvalid)
+		return
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	common.DeleteKey(req.Email, common.PasswordResetPurpose)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

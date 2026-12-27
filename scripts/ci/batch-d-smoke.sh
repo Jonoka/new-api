@@ -7,6 +7,8 @@ test -n "${PREVIOUS_IMAGE:-}"
 test -n "${PREVIOUS_REVISION:-}"
 test -n "${PRODUCTION_IMAGE:-}"
 test -n "${PRODUCTION_REVISION:-}"
+test -n "${PRE_MEDIA_IMAGE:-}"
+test -n "${PRE_MEDIA_REVISION:-}"
 test -n "${TEST_POSTGRES_CONTAINER:-}"
 test -n "${TEST_REDIS_CONTAINER:-}"
 cleanup() { docker rm -f newapi-batch-d-a newapi-batch-d-b >/dev/null 2>&1 || true; }
@@ -90,9 +92,10 @@ test "$(financial_snapshot newapi_candidate_smoke)" = "$snapshot"
 docker logs newapi-batch-d-a > "$RUNNER_TEMP/batch-d-recovery.log" 2>&1
 docker logs newapi-batch-d-b > "$RUNNER_TEMP/batch-d-second-process.log" 2>&1
 cleanup
-for target in c production; do
+for target in c production pre_media; do
   rollback_image="${PREVIOUS_IMAGE,,}"
   if [ "$target" = production ]; then rollback_image="${PRODUCTION_IMAGE,,}"; fi
+  if [ "$target" = pre_media ]; then rollback_image="${PRE_MEDIA_IMAGE,,}"; fi
   # Each old image sees a separate copy of the exact drained candidate database.
   # Starting C must not prepare or repair the schema for the production rehearsal.
   rollback_database="newapi_rollback_${target}"
@@ -101,6 +104,7 @@ for target in c production; do
   test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$rollback_image")" = linux/amd64
   expected_revision="$PREVIOUS_REVISION"
   if [ "$target" = production ]; then expected_revision="$PRODUCTION_REVISION"; fi
+  if [ "$target" = pre_media ]; then expected_revision="$PRE_MEDIA_REVISION"; fi
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$rollback_image")" = "$expected_revision"
   start newapi-batch-d-a 38001 "$rollback_image" "$rollback_database"
   sleep 3
@@ -113,7 +117,8 @@ for target in c production; do
     exit 1
   fi
   cleanup
-  if [ "$target" = production ]; then
+  # Only the pre-PR-28 reader lacks both media routes.
+  if [ "$target" = pre_media ]; then
     # Keep the original rehearsal read-only. Exercise delivery and writes on
     # a separate copy with the dedicated channels and abilities withdrawn.
     docker exec "$TEST_POSTGRES_CONTAINER" createdb -U postgres -T newapi_candidate_smoke newapi_video_rollback

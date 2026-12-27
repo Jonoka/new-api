@@ -416,22 +416,31 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "turnstile",
+            "in": "query",
+            "description": "启用 Turnstile 时传入本次请求的新令牌",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "查看 success 字段。受理成功后异步查询和投递，响应不披露账号状态。",
             "headers": {}
+          },
+          "429": {
+            "description": "共享发码 IP 频率限制"
+          },
+          "503": {
+            "description": "邮件投递并发已满"
           }
         },
-        "security": [
-          {
-            "Combination343": []
-          },
-          {
-            "Combination1243": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/reset_password": {
@@ -451,22 +460,31 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "turnstile",
+            "in": "query",
+            "description": "启用 Turnstile 时传入本次请求的新令牌",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "查看 success 字段。受理成功后异步查询和投递，响应不披露账号状态。",
             "headers": {}
+          },
+          "429": {
+            "description": "共享发码 IP 频率限制"
+          },
+          "503": {
+            "description": "邮件投递并发已满"
           }
         },
-        "security": [
-          {
-            "Combination343": []
-          },
-          {
-            "Combination1243": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/user/reset": {
@@ -504,14 +522,7 @@
             "headers": {}
           }
         },
-        "security": [
-          {
-            "Combination343": []
-          },
-          {
-            "Combination1243": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/user/register": {
@@ -522,7 +533,18 @@
         "tags": [
           "用户登陆注册"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "turnstile",
+            "in": "query",
+            "description": "启用 Turnstile 时传入本次请求的新令牌",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -555,14 +577,7 @@
             "headers": {}
           }
         },
-        "security": [
-          {
-            "Combination343": []
-          },
-          {
-            "Combination1243": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/user/login": {
@@ -573,7 +588,18 @@
         "tags": [
           "用户登陆注册"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "turnstile",
+            "in": "query",
+            "description": "启用 Turnstile 时传入本次请求的新令牌",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -597,14 +623,7 @@
             "headers": {}
           }
         },
-        "security": [
-          {
-            "Combination343": []
-          },
-          {
-            "Combination1243": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/user/login/2fa": {
@@ -941,11 +960,11 @@
         ]
       }
     },
-    "/api/oauth/email/bind": {
+    "/api/oauth/email/bind/start": {
       "get": {
-        "summary": "绑定邮箱",
+        "summary": "发送个人绑定验证码",
         "deprecated": false,
-        "description": "🔓 无需鉴权",
+        "description": "需要登录会话，独立于密码注册开关。",
         "tags": [
           "OAuth"
         ],
@@ -954,21 +973,50 @@
             "name": "email",
             "in": "query",
             "description": "",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
           },
           {
-            "name": "code",
+            "name": "turnstile",
             "in": "query",
-            "description": "",
+            "description": "启用 Turnstile 时传入本次请求的新令牌",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2048
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "查看 success 字段。受理成功后异步查询和投递，响应不披露账号状态。",
+            "headers": {}
+          },
+          "429": {
+            "description": "共享发码 IP 频率限制"
+          },
+          "503": {
+            "description": "邮件投递并发已满"
+          }
+        },
+        "security": [
+          {
+            "SessionAuth1": []
+          }
+        ]
+      }
+    },
+    "/api/oauth/email/bind": {
+      "post": {
+        "summary": "绑定邮箱",
+        "deprecated": false,
+        "description": "需要登录会话，验证码绑定当前用户和邮箱，仅使用一次。",
+        "tags": [
+          "OAuth"
+        ],
+        "parameters": [],
         "responses": {
           "200": {
             "description": "成功",
@@ -977,12 +1025,31 @@
         },
         "security": [
           {
-            "Combination343": []
-          },
-          {
-            "Combination1243": []
+            "SessionAuth1": []
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "code"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/oauth/telegram/login": {

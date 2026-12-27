@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Registration is disabled.": "Đăng ký đã bị tắt.",
+    "Password registration is disabled.": "Đăng ký bằng mật khẩu đã bị tắt.",
+    "Password login is disabled.": "Đăng nhập bằng mật khẩu đã bị tắt.",
+    "If this email is available for registration, we will send a verification code.": "Nếu có thể dùng địa chỉ email này để đăng ký, chúng tôi sẽ gửi mã xác minh.",
+    "If this email is registered, we will send a password reset link.": "Nếu địa chỉ email này đã được đăng ký, chúng tôi sẽ gửi liên kết đặt lại mật khẩu.",
+    "If this email is available, we will send a verification code.": "Nếu địa chỉ email này khả dụng, chúng tôi sẽ gửi mã xác minh.",
     "Time range": "Khoảng thời gian",
     "Invalid request rule": "Quy tắc yêu cầu không hợp lệ",
     "360": "360",

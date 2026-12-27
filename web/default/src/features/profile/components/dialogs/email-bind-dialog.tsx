@@ -21,6 +21,8 @@ import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useCountdown } from '@/hooks/use-countdown'
+import { Turnstile } from '@/components/turnstile'
+import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -52,6 +54,7 @@ export function EmailBindDialog({
   onSuccess,
 }: EmailBindDialogProps) {
   const { t } = useTranslation()
+  const { isTurnstileEnabled, turnstileReady, turnstileWidgetKey, turnstileProps, consumeTurnstileToken } = useTurnstile()
   const [loading, setLoading] = useState(false)
   const [sendingCode, setSendingCode] = useState(false)
   const [email, setEmail] = useState('')
@@ -71,12 +74,14 @@ export function EmailBindDialog({
       return
     }
 
+    const token = consumeTurnstileToken()
+    if (token === null) return
     try {
       setSendingCode(true)
-      const response = await sendEmailVerification(email)
+      const response = await sendEmailVerification(email, token)
 
       if (response.success) {
-        toast.success(t('Verification code sent! Please check your email.'))
+        toast.success(t('If this email is available, we will send a verification code.'))
         startCountdown()
       } else {
         toast.error(response.message || t('Failed to send verification code'))
@@ -100,6 +105,7 @@ export function EmailBindDialog({
 
       if (response.success) {
         toast.success(t('Email bound successfully!'))
+        turnstileProps.onExpire()
         onOpenChange(false)
         onSuccess()
         // Reset form
@@ -120,6 +126,7 @@ export function EmailBindDialog({
     if (!loading) {
       onOpenChange(open)
       if (!open) {
+        turnstileProps.onExpire()
         // Reset form when closing
         setEmail('')
         setCode('')
@@ -170,7 +177,7 @@ export function EmailBindDialog({
                 type='button'
                 variant='outline'
                 onClick={handleSendCode}
-                disabled={sendingCode || isActive || !email}
+                disabled={sendingCode || isActive || !email || !turnstileReady}
               >
                 {isActive
                   ? `${secondsLeft}s`
@@ -182,6 +189,9 @@ export function EmailBindDialog({
           </div>
         </div>
 
+        {open && isTurnstileEnabled && (
+          <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
+        )}
         <DialogFooter>
           <Button
             type='button'

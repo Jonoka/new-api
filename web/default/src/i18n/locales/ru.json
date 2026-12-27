@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Registration is disabled.": "Регистрация отключена.",
+    "Password registration is disabled.": "Регистрация по паролю отключена.",
+    "Password login is disabled.": "Вход по паролю отключён.",
+    "If this email is available for registration, we will send a verification code.": "Если этот адрес доступен для регистрации, мы отправим на него код подтверждения.",
+    "If this email is registered, we will send a password reset link.": "Если этот адрес зарегистрирован, мы отправим на него ссылку для сброса пароля.",
+    "If this email is available, we will send a verification code.": "Если этот адрес доступен, мы отправим код подтверждения.",
     "Time range": "Временной диапазон",
     "Invalid request rule": "Недопустимое правило запроса",
     "360": "360",

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { useStatus } from '@/hooks/use-status'
@@ -26,31 +26,42 @@ import { useStatus } from '@/hooks/use-status'
  */
 export function useTurnstile() {
   const { status } = useStatus()
-  const [turnstileToken, setTurnstileToken] = useState('')
+  const isTurnstileEnabled =
+    status?.turnstile_check ?? status?.data?.turnstile_check ?? false
+  const siteKey =
+    status?.turnstile_site_key ?? status?.data?.turnstile_site_key ?? ''
+  const token = useRef('')
+  const [ready, setReady] = useState(false)
+  const [turnstileWidgetKey, refresh] = useState(0)
+  const onVerify = useCallback((value: string) => {
+    token.current = value
+    setReady(Boolean(value))
+  }, [])
+  const clearToken = useCallback(() => onVerify(''), [onVerify])
+  useEffect(() => {
+    clearToken()
+  }, [isTurnstileEnabled, siteKey, clearToken])
 
-  const isTurnstileEnabled = !!(
-    status?.turnstile_check && status?.turnstile_site_key
-  )
-  const turnstileSiteKey = status?.turnstile_site_key || ''
-
-  /**
-   * Validate if turnstile is ready when required
-   */
-  const validateTurnstile = (): boolean => {
-    if (isTurnstileEnabled && !turnstileToken) {
+  // Claim synchronously so two actions in the same render cannot reuse a token.
+  const consumeTurnstileToken = (): string | null => {
+    if (!isTurnstileEnabled) return ''
+    const value = token.current
+    if (!siteKey || !value) {
       toast.info(
         i18next.t('Please wait a moment, human check is initializing...')
       )
-      return false
+      return null
     }
-    return true
+    clearToken()
+    refresh((current) => current + 1)
+    return value
   }
 
   return {
     isTurnstileEnabled,
-    turnstileSiteKey,
-    turnstileToken,
-    setTurnstileToken,
-    validateTurnstile,
+    turnstileReady: !isTurnstileEnabled || (Boolean(siteKey) && ready),
+    turnstileWidgetKey,
+    turnstileProps: { siteKey, onVerify, onExpire: clearToken },
+    consumeTurnstileToken,
   }
 }

@@ -46,6 +46,7 @@ import WeChatBindModal from './personal/modals/WeChatBindModal';
 import AccountDeleteModal from './personal/modals/AccountDeleteModal';
 import ChangePasswordModal from './personal/modals/ChangePasswordModal';
 import SecureVerificationModal from '../common/modals/SecureVerificationModal';
+import { useAccountTurnstile } from '../../hooks/common/useAccountTurnstile';
 import { useSecureVerification } from '../../hooks/common/useSecureVerification';
 
 const PersonalSetting = () => {
@@ -69,7 +70,11 @@ const PersonalSetting = () => {
   const [showAccountDeleteModal, setShowAccountDeleteModal] = useState(false);
   const [turnstileEnabled, setTurnstileEnabled] = useState(false);
   const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
-  const [turnstileToken, setTurnstileToken] = useState('');
+  const [, setTurnstileToken] = useState('');
+  const emailChallenge = useAccountTurnstile(
+    showEmailBindModal && turnstileEnabled,
+    turnstileSiteKey,
+  );
   const [loading, setLoading] = useState(false);
   const [disableButton, setDisableButton] = useState(false);
   const [countdown, setCountdown] = useState(30);
@@ -447,22 +452,29 @@ const PersonalSetting = () => {
       showError(t('请输入邮箱！'));
       return;
     }
-    setDisableButton(true);
-    if (turnstileEnabled && turnstileToken === '') {
+    if (loading || disableButton) return;
+    const token = emailChallenge.consume();
+    if (token === null) {
       showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setLoading(true);
-    const res = await API.get(
-      `/api/verification?email=${inputs.email}&turnstile=${turnstileToken}`,
-    );
-    const { success, message } = res.data;
-    if (success) {
-      showSuccess(t('验证码发送成功，请检查邮箱！'));
-    } else {
-      showError(message);
+    try {
+      const res = await API.get('/api/oauth/email/bind/start', {
+        params: { email: inputs.email, turnstile: token },
+      });
+      const { success, message } = res.data;
+      if (success) {
+        setDisableButton(true);
+        showSuccess(t('如果该邮箱可用于绑定，我们将发送验证码。'));
+      } else {
+        showError(message);
+      }
+    } catch {
+      showError(t('操作失败，请重试'));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const bindEmail = async () => {
@@ -471,19 +483,24 @@ const PersonalSetting = () => {
       return;
     }
     setLoading(true);
-    const res = await API.post('/api/oauth/email/bind', {
-      email: inputs.email,
-      code: inputs.email_verification_code,
-    });
-    const { success, message } = res.data;
-    if (success) {
-      showSuccess(t('邮箱账户绑定成功！'));
-      setShowEmailBindModal(false);
-      userState.user.email = inputs.email;
-    } else {
-      showError(message);
+    try {
+      const res = await API.post('/api/oauth/email/bind', {
+        email: inputs.email,
+        code: inputs.email_verification_code,
+      });
+      const { success, message } = res.data;
+      if (success) {
+        showSuccess(t('邮箱账户绑定成功！'));
+        setShowEmailBindModal(false);
+        await getUserData();
+      } else {
+        showError(message);
+      }
+    } catch {
+      showError(t('操作失败，请重试'));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const copyText = async (text) => {
@@ -610,9 +627,7 @@ const PersonalSetting = () => {
         disableButton={disableButton}
         loading={loading}
         countdown={countdown}
-        turnstileEnabled={turnstileEnabled}
-        turnstileSiteKey={turnstileSiteKey}
-        setTurnstileToken={setTurnstileToken}
+        challenge={emailChallenge}
       />
 
       <WeChatBindModal

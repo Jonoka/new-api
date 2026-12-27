@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Registration is disabled.": "Registration is disabled.",
+    "Password registration is disabled.": "Password registration is disabled.",
+    "Password login is disabled.": "Password login is disabled.",
+    "If this email is available for registration, we will send a verification code.": "If this email is available for registration, we will send a verification code.",
+    "If this email is registered, we will send a password reset link.": "If this email is registered, we will send a password reset link.",
+    "If this email is available, we will send a verification code.": "If this email is available, we will send a verification code.",
     "Time range": "Time range",
     "Invalid request rule": "Invalid request rule",
     "360": "360",
