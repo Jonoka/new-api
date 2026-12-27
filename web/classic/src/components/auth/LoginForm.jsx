@@ -689,7 +689,7 @@ const LoginForm = () => {
                 </div>
               )}
 
-              {!status.self_use_mode_enabled && (
+              {!status.self_use_mode_enabled && status.register_enabled !== false && (
                 <div className='mt-6 text-center text-sm'>
                   <Text>
                     {t('没有账户？')}{' '}
@@ -847,7 +847,7 @@ const LoginForm = () => {
                 </>
               )}
 
-              {!status.self_use_mode_enabled && (
+              {!status.self_use_mode_enabled && status.register_enabled !== false && (
                 <div className='mt-6 text-center text-sm'>
                   <Text>
                     {t('没有账户？')}{' '}
@@ -956,6 +956,7 @@ const LoginForm = () => {
         style={{ top: '50%', left: '-120px' }}
       />
       <div className='w-full max-w-sm mt-[60px]'>
+        {!passwordEnabled && <p role='status'>{t('管理员关闭了密码登录')}</p>}
         {showEmailLogin ||
         !hasOAuthLoginOptions
           ? renderEmailLoginForm()
@@ -963,7 +964,7 @@ const LoginForm = () => {
         {renderWeChatLoginModal()}
         {render2FAModal()}
 
-        {challenge.widget && (
+        {passwordEnabled && challenge.widget && (
           <div className='flex justify-center mt-6'>
             {challenge.widget}
           </div>

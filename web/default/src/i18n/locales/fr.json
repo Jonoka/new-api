@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Registration is disabled.": "Les inscriptions sont désactivées.",
+    "Password registration is disabled.": "Les inscriptions par mot de passe sont désactivées.",
+    "Password login is disabled.": "La connexion par mot de passe est désactivée.",
     "If this email is available for registration, we will send a verification code.": "Si cette adresse peut être utilisée pour créer un compte, nous vous enverrons un code de vérification.",
     "If this email is registered, we will send a password reset link.": "Si cette adresse est associée à un compte, nous vous enverrons un lien de réinitialisation du mot de passe.",
     "If this email is available, we will send a verification code.": "Si cette adresse est disponible, nous vous enverrons un code de vérification.",

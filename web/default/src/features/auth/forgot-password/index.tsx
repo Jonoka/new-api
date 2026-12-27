@@ -25,7 +25,11 @@ import { ForgotPasswordForm } from './components/forgot-password-form'
 export function ForgotPassword() {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const enabled = status?.password_login_enabled ?? status?.data?.password_login_enabled ?? true
+  const enabled =
+    status?.password_login_enabled ?? status?.data?.password_login_enabled ?? true
+  const registration =
+    !status?.self_use_mode_enabled &&
+    (status?.register_enabled ?? status?.data?.register_enabled ?? true)
   return (
     <AuthLayout>
       <div className='w-full space-y-8'>
@@ -33,24 +37,27 @@ export function ForgotPassword() {
           <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
             {t('Forgot password')}
           </h2>
-          {enabled && <p className='text-muted-foreground text-left text-sm sm:text-base'>
-            {t(
-              'Enter your registered email and we will send you a link to reset your password.'
-            )}
-          </p>}
           <p className='text-muted-foreground text-left text-sm sm:text-base'>
-            {t("Don't have an account?")}{' '}
-            <Link
-              to='/sign-up'
-              className='hover:text-primary font-medium underline underline-offset-4'
-            >
-              {t('Sign up')}
-            </Link>
-            .
+            {enabled
+              ? t('Enter your registered email and we will send you a link to reset your password.')
+              : t('Password login is disabled.')}
           </p>
+          {registration && (
+            <p className='text-muted-foreground text-left text-sm sm:text-base'>
+              {t("Don't have an account?")}{' '}
+              <Link to='/sign-up' className='hover:text-primary font-medium underline underline-offset-4'>
+                {t('Sign up')}
+              </Link>
+              .
+            </p>
+          )}
         </div>
 
-        {enabled ? <ForgotPasswordForm className='space-y-0' /> : <Link to='/sign-in'>{t('Sign in')}</Link>}
+        {enabled ? (
+          <ForgotPasswordForm className='space-y-0' />
+        ) : (
+          <Link to='/sign-in'>{t('Sign in')}</Link>
+        )}
       </div>
     </AuthLayout>
   )

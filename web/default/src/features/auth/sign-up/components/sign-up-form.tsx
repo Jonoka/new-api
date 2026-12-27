@@ -147,7 +147,7 @@ export function SignUpForm({
       return
     }
 
-    if (!passwordRegisterEnabled) return
+    if (!passwordRegisterEnabled || isLoading || isSendingCode) return
 
     // Validate email verification if required
     if (emailVerificationRequired) {
@@ -239,6 +239,13 @@ export function SignUpForm({
         className={cn('grid gap-4', className)}
         {...props}
       >
+        {!passwordRegisterEnabled && (
+          <p role='status'>
+            {registerEnabled
+              ? t('Password registration is disabled.')
+              : t('Registration is disabled.')}
+          </p>
+        )}
         {passwordRegisterEnabled && (
           <>
             {/* Username Field */}
@@ -368,6 +375,7 @@ export function SignUpForm({
             className='mt-2 w-full justify-center gap-2'
             disabled={
               isLoading ||
+              isSendingCode ||
               (requiresLegalConsent && !agreedToLegal) ||
               !turnstileReady
             }
@@ -377,7 +385,7 @@ export function SignUpForm({
           </Button>
         )}
 
-        {registerEnabled && oauthRegisterEnabled && (
+        {oauthRegisterEnabled && (
           <OAuthProviders
             status={status}
             disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}

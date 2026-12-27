@@ -82,7 +82,7 @@ cleanup
 
 catalog_digest() {
   docker exec "$TEST_POSTGRES_CONTAINER" psql -XAt -U postgres -d newapi_candidate_smoke -c \
-    "SELECT table_name,column_name,data_type,is_nullable,coalesce(column_default,'') FROM information_schema.columns WHERE table_schema='public' AND table_name NOT IN ('${1:-}','${2:-}') ORDER BY table_name,ordinal_position" | sha256sum | cut -d ' ' -f 1
+    "SELECT table_name,column_name,data_type,is_nullable,coalesce(column_default,'') FROM information_schema.columns WHERE table_schema='public' ORDER BY table_name,ordinal_position" | sha256sum | cut -d ' ' -f 1
 }
 
 old_catalog="$(catalog_digest)"
@@ -118,9 +118,9 @@ for start in 1 2; do
   test "$(query "SELECT count(*) FROM task_accountings a JOIN tasks t ON a.task_row_id=t.id WHERE t.task_id='upgrade-legacy-terminal'")" = 0
   test "$(query "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('task_submissions','task_accountings','task_accounting_events','task_accounting_log_receipts','balance_cache_repairs')")" = 5
   current_catalog="$(catalog_digest)"
-  # Only the dispatch journal and private audio results are additive. Compare the complete
-  # candidate catalog across both starts, and every prior column against base.
-  test "$(catalog_digest media_dispatches audio_task_results)" = "$old_catalog"
+  # PR 28 already contains both media tables. Account verification has no schema delta.
+  printf 'Start %s: baseline catalog %s, candidate catalog %s\n' "$start" "$old_catalog" "$current_catalog"
+  test "$current_catalog" = "$old_catalog"
   test "$(query "SELECT string_agg(column_name, ',' ORDER BY column_name) FROM information_schema.columns WHERE table_schema='public' AND table_name='audio_task_results'")" = body,task_row_id
   test "$(query 'SELECT count(*) FROM audio_task_results')" = 0
   test "$(query "SELECT string_agg(column_name, ',' ORDER BY column_name) FROM information_schema.columns WHERE table_schema='public' AND table_name='media_dispatches'")" = body_hash,created_at,failures,key_hash,next_poll,provider_id,provider_ref,rejected,resolved_by,route_hash,task_row_id

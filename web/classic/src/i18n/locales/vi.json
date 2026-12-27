@@ -1,5 +1,8 @@
 {
   "translation": {
+    "管理员关闭了新用户注册": "Đăng ký đã bị tắt.",
+    "管理员关闭了密码注册": "Đăng ký bằng mật khẩu đã bị tắt.",
+    "管理员关闭了密码登录": "Đăng nhập bằng mật khẩu đã bị tắt.",
     "如果该邮箱可用于注册，我们将发送验证码。": "Nếu có thể dùng địa chỉ email này để đăng ký, chúng tôi sẽ gửi mã xác minh.",
     "如果该邮箱已注册，我们将发送密码重置链接。": "Nếu địa chỉ email này đã được đăng ký, chúng tôi sẽ gửi liên kết đặt lại mật khẩu.",
     "如果该邮箱可用于绑定，我们将发送验证码。": "Nếu địa chỉ email này khả dụng, chúng tôi sẽ gửi mã xác minh.",

@@ -1,5 +1,8 @@
 {
   "translation": {
+    "管理员关闭了新用户注册": "Les inscriptions sont désactivées.",
+    "管理员关闭了密码注册": "Les inscriptions par mot de passe sont désactivées.",
+    "管理员关闭了密码登录": "La connexion par mot de passe est désactivée.",
     "如果该邮箱可用于注册，我们将发送验证码。": "Si cette adresse peut être utilisée pour créer un compte, nous vous enverrons un code de vérification.",
     "如果该邮箱已注册，我们将发送密码重置链接。": "Si cette adresse est associée à un compte, nous vous enverrons un lien de réinitialisation du mot de passe.",
     "如果该邮箱可用于绑定，我们将发送验证码。": "Si cette adresse est disponible, nous vous enverrons un code de vérification.",

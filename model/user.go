@@ -405,13 +405,9 @@ func HardDeleteUserById(id int) error {
 	return user.HardDelete()
 }
 
-func inviteUser(inviterId int) (err error) {
-	user, err := GetUserById(inviterId, true)
-	if err != nil {
-		return err
-	}
-	user.AffCount++
-	return DB.Save(user).Error
+func inviteUser(inviterId int) error {
+	// Avoid saving a stale mailbox when an inviter rebinds during registration.
+	return DB.Model(&User{}).Where("id = ?", inviterId).UpdateColumn("aff_count", gorm.Expr("aff_count + 1")).Error
 }
 
 func (user *User) TransferAffQuotaToQuota(quota int) error {

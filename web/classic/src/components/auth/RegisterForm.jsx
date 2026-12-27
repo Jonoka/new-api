@@ -178,10 +178,6 @@ const RegisterForm = () => {
   };
 
   const onSubmitWeChatVerificationCode = async () => {
-    if (!challenge.ready) {
-      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
-      return;
-    }
     setWechatCodeSubmitLoading(true);
     try {
       const res = await API.get(
@@ -211,7 +207,7 @@ const RegisterForm = () => {
   }
 
   async function handleSubmit(e) {
-    if (!passwordEnabled) return;
+    if (!passwordEnabled || registerLoading || verificationCodeLoading) return;
     if (password.length < 8) {
       showInfo('密码长度不得小于 8 位！');
       return;
@@ -685,7 +681,7 @@ const RegisterForm = () => {
                       onClick={handleSubmit}
                       loading={registerLoading}
                       disabled={
-                        !passwordEnabled ||
+                        verificationCodeLoading ||
                         !challenge.ready ||
                         ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms)
                       }
@@ -785,13 +781,18 @@ const RegisterForm = () => {
         style={{ top: '50%', left: '-120px' }}
       />
       <div className='w-full max-w-sm mt-[60px]'>
+        {!passwordEnabled && (
+          <p role='status'>
+            {registerEnabled ? t('管理员关闭了密码注册') : t('管理员关闭了新用户注册')}
+          </p>
+        )}
         {showEmailRegister ||
         !hasOAuthRegisterOptions
           ? renderEmailRegisterForm()
           : renderOAuthOptions()}
         {renderWeChatLoginModal()}
 
-        {challenge.widget && (
+        {passwordEnabled && challenge.widget && (
           <div className='flex justify-center mt-6'>
             {challenge.widget}
           </div>

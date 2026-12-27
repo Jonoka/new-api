@@ -41,7 +41,7 @@ def exercise(browser, theme):
         url = urlparse(req.url)
         if url.hostname == 'challenges.cloudflare.com':
             return route.fulfill(content_type='application/javascript', body=WIDGET)
-        if url.hostname not in ['account.example.test', 'localhost']:
+        if url.hostname != 'account.example.test':
             return route.abort()
         if url.path.startswith('/api/'):
             data = {'status': True} if url.path == '/api/setup' else {}
@@ -49,7 +49,7 @@ def exercise(browser, theme):
                 data = status
             if url.path in ['/api/verification', '/api/user/register', '/api/user/login', '/api/reset_password']:
                 requests.append((url.path, parse_qs(url.query), req.post_data_json if req.post_data else {}))
-                return route.fulfill(json={'success': False, 'message': 'fixture'})
+                return route.fulfill(json={'success': url.path == '/api/verification', 'message': 'fixture'})
             return route.fulfill(json={'success': True, 'data': data})
         asset = (root / url.path.lstrip('/')).resolve()
         if req.resource_type == 'document':
@@ -67,8 +67,8 @@ def exercise(browser, theme):
 
     def visit(path):
         page.goto(ORIGIN + path)
-        page.locator('body').wait_for()
-        if (path.endswith('/sign-up') or path.endswith('/register')) and (not status.get('register_enabled', True) or not status.get('password_register_enabled', True)):
+        if path == signup and not (status['register_enabled'] and status['password_register_enabled']):
+            page.locator('p[role=status]').first.wait_for()
             return
         page.locator('form input').first.wait_for()
         if status['turnstile_check']:
@@ -82,8 +82,7 @@ def exercise(browser, theme):
             button.click()
         if token:
             page.wait_for_function('previous => window.widgets > previous', arg=previous)
-            if submit.count() == 0:
-                raise AssertionError('missing submit button: ' + ' | '.join(errors))
+            expect(submit).to_be_disabled()
         assert requests[-1][0] == path
         assert requests[-1][1].get('turnstile', ['']) == [token]
         return requests[-1]
@@ -95,6 +94,8 @@ def exercise(browser, theme):
         fields.nth(i).fill(value)
     button = page.get_by_role('button', name=re.compile('Send code|Get Verification Code|获取验证码', re.I))
     expect(button).to_be_disabled()
+    page.evaluate("window.challenge.callback('expire')")
+    expect(button).to_be_enabled()
     page.evaluate("window.challenge['expired-callback']()")
     expect(button).to_be_disabled()
     _, params, _ = send(button, '/api/verification', 'first+token')
@@ -123,12 +124,20 @@ def exercise(browser, theme):
     expect(page.locator('form button[type=submit]')).to_have_count(0)
     assert not page.get_by_role('button', name=re.compile('Send code|Get Verification Code|获取验证码', re.I)).count()
     status.update(register_enabled=True, password_register_enabled=False, github_oauth=True)
+    page.evaluate('data => localStorage.setItem("status", JSON.stringify(data))', status)
     visit(signup)
     assert not page.get_by_role('button', name=re.compile('Send code|Get Verification Code|获取验证码', re.I)).count()
-    assert not page.get_by_role('button', name=re.compile('Create account|注册')).count()
+    expect(page.locator('form button[type=submit]')).to_have_count(0)
     expect(page.get_by_role('button', name=re.compile('GitHub'))).to_be_visible()
-    assert len(requests) == 7
-    assert not [error for error in errors if not error.startswith('HTTP ')]
+    status.update(password_register_enabled=True, github_oauth=False)
+    page.evaluate('data => localStorage.setItem("status", JSON.stringify(data))', status)
+    visit(signup)
+    expect(fields).to_have_count(3)
+    for i, value in enumerate(['member', 'example-pass', 'example-pass']):
+        fields.nth(i).fill(value)
+    send(submit, '/api/user/register', '')
+    assert len(requests) == 8
+    assert not errors, errors
     page.close()
 
 

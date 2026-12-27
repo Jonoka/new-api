@@ -130,33 +130,37 @@ const PasswordResetForm = () => {
                 </Title>
               </div>
               <div className='px-2 py-8'>
-                <Form className='space-y-3'>
-                  <Form.Input
-                    field='email'
-                    label={t('邮箱')}
-                    placeholder={t('请输入您的邮箱地址')}
-                    name='email'
-                    value={email}
-                    onChange={handleChange}
-                    prefix={<IconMail />}
-                  />
+                {passwordEnabled ? (
+                  <Form className='space-y-3'>
+                    <Form.Input
+                      field='email'
+                      label={t('邮箱')}
+                      placeholder={t('请输入您的邮箱地址')}
+                      name='email'
+                      value={email}
+                      onChange={handleChange}
+                      prefix={<IconMail />}
+                    />
 
-                  <div className='space-y-2 pt-2'>
-                    <Button
-                      theme='solid'
-                      className='w-full !rounded-full'
-                      type='primary'
-                      htmlType='submit'
-                      onClick={handleSubmit}
-                      loading={loading}
-                      disabled={!passwordEnabled || disableButton || !challenge.ready}
-                    >
-                      {disableButton
-                        ? `${t('重试')} (${countdown})`
-                        : t('提交')}
-                    </Button>
-                  </div>
-                </Form>
+                    <div className='space-y-2 pt-2'>
+                      <Button
+                        theme='solid'
+                        className='w-full !rounded-full'
+                        type='primary'
+                        htmlType='submit'
+                        onClick={handleSubmit}
+                        loading={loading}
+                        disabled={!passwordEnabled || disableButton || !challenge.ready}
+                      >
+                        {disableButton
+                          ? `${t('重试')} (${countdown})`
+                          : t('提交')}
+                      </Button>
+                    </div>
+                  </Form>
+                ) : (
+                  <p role='status'>{t('管理员关闭了密码登录')}</p>
+                )}
 
                 <div className='mt-6 text-center text-sm'>
                   <Text>
@@ -172,7 +176,7 @@ const PasswordResetForm = () => {
               </div>
             </Card>
 
-            {challenge.widget && (
+            {passwordEnabled && challenge.widget && (
               <div className='flex justify-center mt-6'>
                 {challenge.widget}
               </div>
