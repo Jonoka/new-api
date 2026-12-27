@@ -29,7 +29,8 @@ def exercise(browser, theme):
     page = browser.new_page(locale='en-US')
     page.set_default_timeout(10000)
     errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('pageerror', lambda error: errors.append('pageerror: ' + str(error)))
+    page.on('console', lambda message: errors.append('console: ' + message.type + ': ' + message.text) if message.type == 'error' else None)
     status = dict(setup=True, register_enabled=True, password_register_enabled=True,
                   password_login_enabled=True, email_verification=True,
                   turnstile_check=True, turnstile_site_key='fixture')
@@ -40,7 +41,7 @@ def exercise(browser, theme):
         url = urlparse(req.url)
         if url.hostname == 'challenges.cloudflare.com':
             return route.fulfill(content_type='application/javascript', body=WIDGET)
-        if url.hostname != 'account.example.test':
+        if url.hostname not in ['account.example.test', 'localhost']:
             return route.abort()
         if url.path.startswith('/api/'):
             data = {'status': True} if url.path == '/api/setup' else {}
