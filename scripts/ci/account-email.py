@@ -68,6 +68,9 @@ def exercise(browser, theme):
 
     def visit(path):
         page.goto(ORIGIN + path)
+        page.locator('body').wait_for()
+        if path.endswith('/sign-up') and not status.get('register_enabled', True):
+            return
         page.locator('form input').first.wait_for()
         if status['turnstile_check']:
             page.wait_for_function('!!window.challenge')
