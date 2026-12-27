@@ -87,10 +87,10 @@ export function UserAuthForm({
       true) !== false
   const {
     isTurnstileEnabled,
-    turnstileSiteKey,
-    turnstileToken,
-    setTurnstileToken,
-    validateTurnstile,
+    turnstileWidgetKey,
+    turnstileProps,
+    turnstileReady,
+    consumeTurnstileToken,
   } = useTurnstile()
   const { handleLoginSuccess, redirectTo2FA } = useAuthRedirect()
 
@@ -155,7 +155,8 @@ export function UserAuthForm({
       return
     }
 
-    if (!validateTurnstile()) return
+    const turnstileToken = consumeTurnstileToken()
+    if (turnstileToken === null) return
 
     setIsLoading(true)
     try {
@@ -382,7 +383,7 @@ export function UserAuthForm({
             <Button
               type='submit'
               className='mt-2 w-full justify-center gap-2'
-              disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+              disabled={!turnstileReady || isLoading || (requiresLegalConsent && !agreedToLegal)}
             >
               {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
               {t('Sign in')}
@@ -391,10 +392,7 @@ export function UserAuthForm({
             {/* Turnstile */}
             {isTurnstileEnabled && (
               <div className='mt-2'>
-                <Turnstile
-                  siteKey={turnstileSiteKey}
-                  onVerify={setTurnstileToken}
-                />
+                <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
               </div>
             )}
           </>

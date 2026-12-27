@@ -155,6 +155,7 @@ const CheckinCalendar = ({ t, status, turnstileEnabled, turnstileSiteKey }) => {
     } catch (error) {
       showError(t('签到失败'));
     } finally {
+      if (token) setTurnstileModalVisible(false);
       setCheckinLoading(false);
     }
   };

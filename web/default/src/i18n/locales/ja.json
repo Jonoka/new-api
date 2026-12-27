@@ -1,5 +1,8 @@
 {
   "translation": {
+    "If this email is available for registration, we will send a verification code.": "このメールアドレスで登録できる場合は、認証コードをお送りします。",
+    "If this email is registered, we will send a password reset link.": "このメールアドレスが登録されている場合は、パスワード再設定用のリンクをお送りします。",
+    "If this email is available, we will send a verification code.": "このメールアドレスを連携できる場合は、認証コードをお送りします。",
     "Time range": "時間範囲",
     "Invalid request rule": "リクエストルールが無効です",
     "360": "360",

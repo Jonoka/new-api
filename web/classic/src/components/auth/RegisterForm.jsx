@@ -32,7 +32,7 @@ import {
   onDiscordOAuthClicked,
   onCustomOAuthClicked,
 } from '../../helpers';
-import Turnstile from 'react-turnstile';
+import { useAccountTurnstile } from '../../hooks/common/useAccountTurnstile';
 import {
   Button,
   Card,
@@ -84,9 +84,6 @@ const RegisterForm = () => {
   const { username, password, password2 } = inputs;
   const [userState, userDispatch] = useContext(UserContext);
   const [statusState] = useContext(StatusContext);
-  const [turnstileEnabled, setTurnstileEnabled] = useState(false);
-  const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
-  const [turnstileToken, setTurnstileToken] = useState('');
   const [showWeChatLoginModal, setShowWeChatLoginModal] = useState(false);
   const [showEmailRegister, setShowEmailRegister] = useState(false);
   const [wechatLoading, setWechatLoading] = useState(false);
@@ -129,6 +126,8 @@ const RegisterForm = () => {
       return {};
     }
   }, [statusState?.status]);
+  const passwordEnabled = status.register_enabled !== false && status.password_register_enabled !== false;
+  const challenge = useAccountTurnstile(status.turnstile_check, status.turnstile_site_key);
   const hasCustomOAuthProviders =
     (status.custom_oauth_providers || []).length > 0;
   const hasOAuthRegisterOptions = Boolean(
@@ -145,11 +144,6 @@ const RegisterForm = () => {
 
   useEffect(() => {
     setShowEmailVerification(!!status?.email_verification);
-    if (status?.turnstile_check) {
-      setTurnstileEnabled(true);
-      setTurnstileSiteKey(status.turnstile_site_key);
-    }
-
     // 从 status 获取用户协议和隐私政策的启用状态
     setHasUserAgreement(status?.user_agreement_enabled || false);
     setHasPrivacyPolicy(status?.privacy_policy_enabled || false);
@@ -183,8 +177,8 @@ const RegisterForm = () => {
   };
 
   const onSubmitWeChatVerificationCode = async () => {
-    if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+    if (!challenge.ready) {
+      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setWechatCodeSubmitLoading(true);
@@ -216,6 +210,7 @@ const RegisterForm = () => {
   }
 
   async function handleSubmit(e) {
+    if (!passwordEnabled) return;
     if (password.length < 8) {
       showInfo('密码长度不得小于 8 位！');
       return;
@@ -225,8 +220,9 @@ const RegisterForm = () => {
       return;
     }
     if (username && password) {
-      if (turnstileEnabled && turnstileToken === '') {
-        showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+      const turnstileToken = challenge.consume();
+      if (turnstileToken === null) {
+        showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
         return;
       }
       setRegisterLoading(true);
@@ -236,7 +232,7 @@ const RegisterForm = () => {
         }
         inputs.aff_code = affCode;
         const res = await API.post(
-          `/api/user/register?turnstile=${turnstileToken}`,
+          `/api/user/register?turnstile=${encodeURIComponent(turnstileToken)}`,
           inputs,
         );
         const { success, message } = res.data;
@@ -255,19 +251,20 @@ const RegisterForm = () => {
   }
 
   const sendVerificationCode = async () => {
-    if (inputs.email === '') return;
-    if (turnstileEnabled && turnstileToken === '') {
-      showInfo('请稍后几秒重试，Turnstile 正在检查用户环境！');
+    if (!passwordEnabled || !inputs.email || disableButton || verificationCodeLoading) return;
+    const turnstileToken = challenge.consume();
+    if (turnstileToken === null) {
+      showInfo(t('请稍后几秒重试，Turnstile 正在检查用户环境！'));
       return;
     }
     setVerificationCodeLoading(true);
     try {
       const res = await API.get(
-        `/api/verification?email=${encodeURIComponent(inputs.email)}&turnstile=${turnstileToken}`,
+        `/api/verification?email=${encodeURIComponent(inputs.email)}&turnstile=${encodeURIComponent(turnstileToken)}`,
       );
       const { success, message } = res.data;
       if (success) {
-        showSuccess('验证码发送成功，请检查你的邮箱！');
+        showSuccess(t('如果该邮箱可用于注册，我们将发送验证码。'));
         setDisableButton(true); // 发送成功后禁用按钮，开始倒计时
       } else {
         showError(message);
@@ -529,6 +526,7 @@ const RegisterForm = () => {
                   type='primary'
                   className='w-full h-12 flex items-center justify-center bg-black text-white !rounded-full hover:bg-gray-800 transition-colors'
                   icon={<IconMail size='large' />}
+                  disabled={!passwordEnabled}
                   onClick={handleEmailRegisterClick}
                   loading={emailRegisterLoading}
                 >
@@ -614,9 +612,10 @@ const RegisterForm = () => {
                       prefix={<IconMail />}
                       suffix={
                         <Button
+                          htmlType='button'
                           onClick={sendVerificationCode}
                           loading={verificationCodeLoading}
-                          disabled={disableButton || verificationCodeLoading}
+                          disabled={!passwordEnabled || !challenge.ready || disableButton || verificationCodeLoading}
                         >
                           {disableButton
                             ? `${t('重新发送')} (${countdown})`
@@ -684,7 +683,9 @@ const RegisterForm = () => {
                     onClick={handleSubmit}
                     loading={registerLoading}
                     disabled={
-                      (hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms
+                      !passwordEnabled ||
+                      !challenge.ready ||
+                      ((hasUserAgreement || hasPrivacyPolicy) && !agreedToTerms)
                     }
                   >
                     {t('注册')}
@@ -787,14 +788,9 @@ const RegisterForm = () => {
           : renderOAuthOptions()}
         {renderWeChatLoginModal()}
 
-        {turnstileEnabled && (
+        {challenge.widget && (
           <div className='flex justify-center mt-6'>
-            <Turnstile
-              sitekey={turnstileSiteKey}
-              onVerify={(token) => {
-                setTurnstileToken(token);
-              }}
-            />
+            {challenge.widget}
           </div>
         )}
       </div>

@@ -18,11 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { useStatus } from '@/hooks/use-status'
 import { AuthLayout } from '../auth-layout'
 import { ForgotPasswordForm } from './components/forgot-password-form'
 
 export function ForgotPassword() {
   const { t } = useTranslation()
+  const { status } = useStatus()
+  const enabled = status?.password_login_enabled ?? status?.data?.password_login_enabled ?? true
   return (
     <AuthLayout>
       <div className='w-full space-y-8'>
@@ -30,11 +33,11 @@ export function ForgotPassword() {
           <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
             {t('Forgot password')}
           </h2>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          {enabled && <p className='text-muted-foreground text-left text-sm sm:text-base'>
             {t(
               'Enter your registered email and we will send you a link to reset your password.'
             )}
-          </p>
+          </p>}
           <p className='text-muted-foreground text-left text-sm sm:text-base'>
             {t("Don't have an account?")}{' '}
             <Link
@@ -47,7 +50,7 @@ export function ForgotPassword() {
           </p>
         </div>
 
-        <ForgotPasswordForm className='space-y-0' />
+        {enabled ? <ForgotPasswordForm className='space-y-0' /> : <Link to='/sign-in'>{t('Sign in')}</Link>}
       </div>
     </AuthLayout>
   )

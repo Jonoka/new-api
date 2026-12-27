@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -228,9 +232,22 @@ func main() {
 	// Log startup success message
 	common.LogStartupSuccess(startTime, port)
 
-	err = server.Run(":" + port)
-	if err != nil {
-		common.FatalLog("failed to start HTTP server: " + err.Error())
+	srv := &http.Server{Addr: ":" + port, Handler: server}
+	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			common.FatalLog("failed to start HTTP server: " + err.Error())
+		}
+	}()
+	<-stop.Done()
+	cancel()
+	ctx, timeout := context.WithTimeout(context.Background(), 30*time.Second)
+	defer timeout()
+	if err := srv.Shutdown(ctx); err != nil {
+		common.SysError("HTTP shutdown timed out")
+	} else if err := controller.WaitForAccountEmails(ctx); err != nil {
+		common.SysError("Account email shutdown timed out")
 	}
 }
 

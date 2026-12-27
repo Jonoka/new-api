@@ -4,46 +4,29 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/smtp"
 	"slices"
 	"strings"
 	"time"
 )
 
-func generateMessageID() (string, error) {
-	split := strings.Split(SMTPFrom, "@")
-	if len(split) < 2 {
-		return "", fmt.Errorf("invalid SMTP account")
-	}
-	domain := strings.Split(SMTPFrom, "@")[1]
-	return fmt.Sprintf("<%d.%s@%s>", time.Now().UnixNano(), GetRandomString(12), domain), nil
-}
-
-func shouldUseSMTPLoginAuth() bool {
-	if SMTPForceAuthLogin {
-		return true
-	}
-	return isOutlookServer(SMTPAccount) || slices.Contains(EmailLoginAuthServerList, SMTPServer)
-}
-
-func getSMTPAuth() smtp.Auth {
-	if shouldUseSMTPLoginAuth() {
-		return LoginAuth(SMTPAccount, SMTPToken)
-	}
-	return smtp.PlainAuth("", SMTPAccount, SMTPToken, SMTPServer)
-}
-
 func SendEmail(subject string, receiver string, content string) error {
-	if SMTPFrom == "" { // for compatibility
-		SMTPFrom = SMTPAccount
+	// Snapshot configuration before network I/O. Never write the fallback sender
+	// back into the global options while parallel deliveries are in progress.
+	OptionMapRWMutex.RLock()
+	server, port, implicitTLS := SMTPServer, SMTPPort, SMTPPort == 465 || SMTPSSLEnabled
+	from, account, password, name := SMTPFrom, SMTPAccount, SMTPToken, SystemName
+	login := SMTPForceAuthLogin || isOutlookServer(account) || slices.Contains(EmailLoginAuthServerList, server)
+	OptionMapRWMutex.RUnlock()
+	if from == "" {
+		from = account
 	}
-	id, err2 := generateMessageID()
-	if err2 != nil {
-		return err2
+	_, domain, ok := strings.Cut(from, "@")
+	if !ok || server == "" {
+		return fmt.Errorf("invalid SMTP configuration")
 	}
-	if SMTPServer == "" && SMTPAccount == "" {
-		return fmt.Errorf("SMTP 服务器未配置")
-	}
+	id := fmt.Sprintf("<%d.%s@%s>", time.Now().UnixNano(), GetRandomString(12), domain)
 	encodedSubject := fmt.Sprintf("=?UTF-8?B?%s?=", base64.StdEncoding.EncodeToString([]byte(subject)))
 	mail := []byte(fmt.Sprintf("To: %s\r\n"+
 		"From: %s <%s>\r\n"+
@@ -51,54 +34,61 @@ func SendEmail(subject string, receiver string, content string) error {
 		"Date: %s\r\n"+
 		"Message-ID: %s\r\n"+ // 添加 Message-ID 头
 		"Content-Type: text/html; charset=UTF-8\r\n\r\n%s\r\n",
-		receiver, SystemName, SMTPFrom, encodedSubject, time.Now().Format(time.RFC1123Z), id, content))
-	auth := getSMTPAuth()
-	addr := fmt.Sprintf("%s:%d", SMTPServer, SMTPPort)
-	to := strings.Split(receiver, ";")
-	var err error
-	if SMTPPort == 465 || SMTPSSLEnabled {
-		tlsConfig := &tls.Config{
-			InsecureSkipVerify: true,
-			ServerName:         SMTPServer,
-		}
-		conn, err := tls.Dial("tcp", fmt.Sprintf("%s:%d", SMTPServer, SMTPPort), tlsConfig)
-		if err != nil {
-			return err
-		}
-		client, err := smtp.NewClient(conn, SMTPServer)
-		if err != nil {
-			return err
-		}
-		defer client.Close()
-		if err = client.Auth(auth); err != nil {
-			return err
-		}
-		if err = client.Mail(SMTPFrom); err != nil {
-			return err
-		}
-		receiverEmails := strings.Split(receiver, ";")
-		for _, receiver := range receiverEmails {
-			if err = client.Rcpt(receiver); err != nil {
+		receiver, name, from, encodedSubject, time.Now().Format(time.RFC1123Z), id, content))
+
+	// Bound dialing, greeting, TLS, authentication and DATA with one deadline.
+	deadline := time.Now().Add(20 * time.Second)
+	dialer := net.Dialer{Deadline: deadline}
+	conn, err := dialer.Dial("tcp", fmt.Sprintf("%s:%d", server, port))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err = conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	config := &tls.Config{ServerName: server}
+	if implicitTLS {
+		conn = tls.Client(conn, config)
+	}
+	client, err := smtp.NewClient(conn, server)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if !implicitTLS {
+		if supported, _ := client.Extension("STARTTLS"); supported {
+			if err = client.StartTLS(config); err != nil {
 				return err
 			}
 		}
-		w, err := client.Data()
-		if err != nil {
-			return err
-		}
-		_, err = w.Write(mail)
-		if err != nil {
-			return err
-		}
-		err = w.Close()
-		if err != nil {
-			return err
-		}
-	} else {
-		err = smtp.SendMail(addr, auth, SMTPFrom, to, mail)
 	}
+	if account != "" && password != "" {
+		auth := smtp.PlainAuth("", account, password, server)
+		if login {
+			if _, secure := client.TLSConnectionState(); !secure && server != "localhost" && server != "127.0.0.1" {
+				return fmt.Errorf("SMTP LOGIN requires TLS")
+			}
+			auth = LoginAuth(account, password)
+		}
+		if err = client.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err = client.Mail(from); err != nil {
+		return err
+	}
+	for _, recipient := range strings.Split(receiver, ";") {
+		if err = client.Rcpt(recipient); err != nil {
+			return err
+		}
+	}
+	w, err := client.Data()
 	if err != nil {
-		SysError(fmt.Sprintf("failed to send email to %s: %v", receiver, err))
+		return err
 	}
-	return err
+	if _, err = w.Write(mail); err != nil {
+		return err
+	}
+	return w.Close()
 }

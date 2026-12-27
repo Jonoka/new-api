@@ -1,5 +1,8 @@
 {
   "translation": {
+    "如果该邮箱可用于注册，我们将发送验证码。": "If this email is available for registration, we will send a verification code.",
+    "如果该邮箱已注册，我们将发送密码重置链接。": "If this email is registered, we will send a password reset link.",
+    "如果该邮箱可用于绑定，我们将发送验证码。": "If this email is available, we will send a verification code.",
     "时间范围": "Time range",
     "请求规则无效": "Invalid request rule",
     " + 图片生成调用 {{symbol}}{{price}} / 1次 * {{ratioType}} {{ratio}}": " + Image generation call {{symbol}}{{price}} / 1 time * {{ratioType}} {{ratio}}",

@@ -107,6 +107,13 @@ jobs:
           path: ${{ runner.temp }}/go-format.patch
           if-no-files-found: ignore
 
+      - name: Check account email concurrency, delivery and Turnstile
+        env:
+          NEW_API_TEST_REDIS_ADDR: 127.0.0.1:6379
+          NEW_API_TEST_POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/newapi_test_ci?sslmode=disable
+          NEW_API_TEST_MYSQL_DSN: root:mysql_ci_only@tcp(127.0.0.1:3306)/newapi_test_ci?charset=utf8mb4&parseTime=True&loc=Local
+        run: go test -race ./common ./model ./controller ./middleware -run '^Test(AccountEmail|TurnstilePerRequest)' -count=1 -v
+
       - name: Check Brotli request decoding
         run: go test ./middleware -run '^TestDecompressBrotliRequest$' -count=1 -v
 
@@ -167,6 +174,11 @@ jobs:
           bun install --frozen-lockfile
           bun test src/pages/Setting/Ratio/components/tiered-pricing-editor.test.mjs
           bun run build
+
+      - name: Exercise both built account flows with mock APIs
+        run: |
+          python3 -m pip install --quiet playwright==1.56.0
+          python3 scripts/ci/account-email.py
 
       - name: Run Go tests
         env:
@@ -245,8 +257,8 @@ jobs:
         env:
           CANDIDATE_IMAGE: ghcr.io/${{ github.repository }}@${{ steps.image.outputs.digest }}
           EXPECTED_REVISION: ${{ github.sha }}
-          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:0fe8e136c7aaf0f89596f39091d7dc2505b0a043aea3693d301c85ada842aae0
-          PRODUCTION_REVISION: beb6cdc35ce74c162f01ba36eeb2783c19f5fba3
+          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:fac8dc34f8c55f50f08ab0a41980aa2cce661ba1ef0b586d308dabd0a59af0ae
+          PRODUCTION_REVISION: ee26ff2cc7df4a7a36b7901f28b319d1101f6e45
           TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: bash scripts/ci/batch-a-smoke.sh
 
@@ -288,8 +300,8 @@ jobs:
           CANDIDATE_IMAGE: ghcr.io/${{ github.repository }}@${{ steps.image.outputs.digest }}
           PREVIOUS_IMAGE: ghcr.io/jonoka/new-api@sha256:7fb3ebb45298b502c4c3c232bb632346f01410ce7ad9a6b46452b4c4384693ec
           PREVIOUS_REVISION: 9b4c4bf6d3de412fb17a8ff40b77be78ccea71d2
-          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:0fe8e136c7aaf0f89596f39091d7dc2505b0a043aea3693d301c85ada842aae0
-          PRODUCTION_REVISION: beb6cdc35ce74c162f01ba36eeb2783c19f5fba3
+          PRODUCTION_IMAGE: ghcr.io/jonoka/new-api@sha256:fac8dc34f8c55f50f08ab0a41980aa2cce661ba1ef0b586d308dabd0a59af0ae
+          PRODUCTION_REVISION: ee26ff2cc7df4a7a36b7901f28b319d1101f6e45
           TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           TEST_REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: bash scripts/ci/batch-d-smoke.sh

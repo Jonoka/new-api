@@ -167,6 +167,7 @@ export function CheckinCalendarCard({
       } catch (_error) {
         toast.error(t('Check-in failed'))
       } finally {
+        if (token) setTurnstileModalVisible(false)
         setCheckinLoading(false)
       }
     },

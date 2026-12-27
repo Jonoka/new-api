@@ -38,11 +38,9 @@ import type {
 export async function login(payload: LoginPayload) {
   const turnstile = payload.turnstile ?? ''
   const res = await api.post<LoginResponse>(
-    `/api/user/login?turnstile=${turnstile}`,
-    {
-      username: payload.username,
-      password: payload.password,
-    }
+    '/api/user/login',
+    { username: payload.username, password: payload.password },
+    { params: { turnstile } }
   )
   return res.data
 }

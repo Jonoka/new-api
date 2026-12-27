@@ -20,7 +20,6 @@ For commercial licensing, please contact support@quantumnous.com
 import React from 'react';
 import { Button, Input, Modal } from '@douyinfe/semi-ui';
 import { IconMail, IconKey } from '@douyinfe/semi-icons';
-import Turnstile from 'react-turnstile';
 
 const EmailBindModal = ({
   t,
@@ -33,9 +32,7 @@ const EmailBindModal = ({
   disableButton,
   loading,
   countdown,
-  turnstileEnabled,
-  turnstileSiteKey,
-  setTurnstileToken,
+  challenge,
 }) => {
   return (
     <Modal
@@ -66,7 +63,7 @@ const EmailBindModal = ({
           />
           <Button
             onClick={sendVerificationCode}
-            disabled={disableButton || loading}
+            disabled={disableButton || loading || !challenge.ready}
             className='!rounded-lg'
             type='primary'
             theme='outline'
@@ -90,15 +87,8 @@ const EmailBindModal = ({
           prefix={<IconKey />}
         />
 
-        {turnstileEnabled && (
-          <div className='flex justify-center'>
-            <Turnstile
-              sitekey={turnstileSiteKey}
-              onVerify={(token) => {
-                setTurnstileToken(token);
-              }}
-            />
-          </div>
+        {challenge.widget && (
+          <div className='flex justify-center'>{challenge.widget}</div>
         )}
       </div>
     </Modal>
